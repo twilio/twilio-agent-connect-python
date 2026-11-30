@@ -3467,7 +3467,7 @@ def test_voice_resolve_from_number() -> None:
 def test_voice_agent_address_from_dialed_number():
     inbound = SetupMessage(**{"to": "+14440000000", "from": "+12345678901", "direction": "inbound"})
     outbound = SetupMessage(
-        **{"to": "+12345678901", "from": "+14440000000", "direction": "outbound"}
+        **{"to": "+12345678901", "from": "+14440000000", "direction": "outbound-api"}
     )
 
     assert ConversationRelayProvider._agent_address(inbound) == "+14440000000"

@@ -111,7 +111,7 @@ class ConversationRelayProvider(VoiceProvider):
     @staticmethod
     def _caller_address(setup_msg: SetupMessage) -> str | None:
         """Return the phone number of the remote caller/callee from the setup message."""
-        if setup_msg.direction and setup_msg.direction.upper() == "OUTBOUND":
+        if setup_msg.direction and setup_msg.direction.upper().startswith("OUTBOUND"):
             return setup_msg.to_number
         return setup_msg.from_number
 
@@ -119,7 +119,7 @@ class ConversationRelayProvider(VoiceProvider):
     def _agent_address(setup_msg: SetupMessage) -> str | None:
         """TAC's own number for this call: the dialed number on inbound, the
         caller ID on outbound (the complement of `_caller_address`)."""
-        if setup_msg.direction and setup_msg.direction.upper() == "OUTBOUND":
+        if setup_msg.direction and setup_msg.direction.upper().startswith("OUTBOUND"):
             return setup_msg.from_number
         return setup_msg.to_number
 
