@@ -56,8 +56,6 @@ class MemoryClient(BaseAPIClient):
         summaries_limit: int | None = None,
         communications_limit: int | None = None,
         relevance_threshold: float | None = None,
-        *,
-        raise_on_error: bool = False,
     ) -> MemoryRetrievalResponse:
         """
         Retrieve conversation memories with semantic search and configurable limits.
@@ -70,14 +68,14 @@ class MemoryClient(BaseAPIClient):
             summaries_limit: Max summaries to return (0-100)
             communications_limit: Max communications to return (0-100)
             relevance_threshold: Min relevance score (0.0-1.0)
-            raise_on_error: Raise instead of returning an empty response when the request
-                fails or the response cannot be parsed, so callers can fall back to
-                another source.
 
         Returns:
             MemoryRetrievalResponse with observations, summaries, communications, and metadata.
-            Returns empty MemoryRetrievalResponse() if API request fails or response cannot be
-            parsed, unless ``raise_on_error`` is True.
+            Individual invalid items are dropped (and logged); the valid ones are kept.
+
+        Raises:
+            httpx.HTTPError: If the Recall request fails.
+            ValueError: If the response is not valid JSON or not a JSON object.
         """
 
         endpoint = f"/v1/Stores/{self.store_id}/Profiles/{profile_id}/Recall"
@@ -107,10 +105,6 @@ class MemoryClient(BaseAPIClient):
                 # item independently so a single malformed observation, summary,
                 # or communication does not collapse the entire response to empty.
                 data = response.json()
-                if raise_on_error and not isinstance(data, dict):
-                    raise ValueError(
-                        f"Unexpected Conversation Memory response type: {type(data).__name__}"
-                    )
                 return self._parse_recall_response(data)
 
         except httpx.HTTPError as e:
@@ -125,28 +119,23 @@ class MemoryClient(BaseAPIClient):
                 f"Request body: {request_payload}\n"
                 f"Response: {response_text}"
             )
-            if raise_on_error:
-                raise
-            return MemoryRetrievalResponse()
+            raise
 
-        except Exception as e:
+        except ValueError as e:
             self.logger.error(f"Failed to parse Conversation Memory response: {e}")
-            if raise_on_error:
-                raise
-            return MemoryRetrievalResponse()
+            raise
 
     def _parse_recall_response(self, data: Any) -> MemoryRetrievalResponse:
         """Parse a /Recall response, dropping (and logging) invalid items.
 
         Observations, summaries, and communications are validated per item so a
         single malformed entry does not discard the valid results alongside it.
+
+        Raises:
+            ValueError: If the response is not a JSON object.
         """
         if not isinstance(data, dict):
-            self.logger.warning(
-                f"Unexpected Conversation Memory response type: {type(data).__name__}; "
-                "returning empty response"
-            )
-            return MemoryRetrievalResponse()
+            raise ValueError(f"Unexpected Conversation Memory response type: {type(data).__name__}")
 
         meta = MemoryRetrievalMeta()
         raw_meta = data.get("meta")

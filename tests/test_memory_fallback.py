@@ -104,7 +104,6 @@ class TestMemoryFallback:
             summaries_limit=5,
             communications_limit=0,
             relevance_threshold=0.0,
-            raise_on_error=True,
         )
 
         # Result should be wrapped in TACMemoryResponse
@@ -409,27 +408,6 @@ class TestRecallFailureFallback:
 
         co.list_communications.assert_awaited_once_with(conversation_id="CH123")
         assert [c.id for c in result.communications] == ["comm_fallback"]
-
-    @pytest.mark.asyncio
-    async def test_direct_recall_call_still_returns_empty_on_error(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        client = MemoryClient(store_id="mem_store_test", api_key="key", api_secret="secret")
-        self._with_recall_response(monkeypatch, httpx.Response(503))
-
-        result = await client.retrieve_memory(profile_id="mem_profile_1")
-
-        assert result == MemoryRetrievalResponse()
-
-    @pytest.mark.asyncio
-    async def test_direct_recall_call_raises_when_asked(
-        self, monkeypatch: pytest.MonkeyPatch
-    ) -> None:
-        client = MemoryClient(store_id="mem_store_test", api_key="key", api_secret="secret")
-        self._with_recall_response(monkeypatch, httpx.Response(503))
-
-        with pytest.raises(httpx.HTTPStatusError):
-            await client.retrieve_memory(profile_id="mem_profile_1", raise_on_error=True)
 
 
 class TestTACCommunicationConversion:

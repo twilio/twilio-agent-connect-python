@@ -1,11 +1,14 @@
-"""Tests for per-item resilience when parsing the Memory /Recall response.
+"""Tests for how ``MemoryClient.retrieve_memory`` handles bad /Recall responses.
 
 A single malformed item (bad field value or missing required field) must not
 collapse the entire response to empty; valid items should still be returned.
+A failed request or a response that isn't a JSON object raises, so
+``TAC.retrieve_memory`` can fall back to Conversation Orchestrator.
 """
 
 from unittest.mock import AsyncMock, Mock, patch
 
+import httpx
 import pytest
 
 from tac.context.memory import MemoryClient
@@ -150,3 +153,32 @@ class TestRecallParsingResilience:
         assert [c.id for c in result.communications] == ["conv_communication_1"]
         # Invalid meta is dropped and falls back to defaults.
         assert result.meta.query_time is None
+
+
+class TestRecallFailures:
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("response", "error"),
+        [
+            (httpx.Response(503), httpx.HTTPStatusError),
+            (httpx.Response(200, text="not json"), ValueError),
+            (httpx.Response(200, json=["not", "an", "object"]), ValueError),
+        ],
+        ids=["http-error", "invalid-json", "not-an-object"],
+    )
+    async def test_failed_recall_raises(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        response: httpx.Response,
+        error: type[Exception],
+    ) -> None:
+        original = httpx.AsyncClient
+        transport = httpx.MockTransport(lambda request: response)
+        monkeypatch.setattr(
+            httpx,
+            "AsyncClient",
+            lambda *a, **k: original(*a, **{**k, "transport": transport}),
+        )
+
+        with pytest.raises(error):
+            await _make_client().retrieve_memory(profile_id="mem_profile_01abc")
