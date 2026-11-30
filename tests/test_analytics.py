@@ -1006,7 +1006,7 @@ class TestConversationInitializedIsEmittedOnce:
     """The two initialization paths are mutually exclusive.
 
     ``_track_conversation_initialized`` is called from both
-    ``_initialize_conversation`` (orchestrated) and the relay-only branch of
+    ``_initialize_orchestrated_conversation`` (orchestrated) and the relay-only branch of
     ``handle_websocket``, because Python has no single point where the two
     converge. Which one runs is decided by whether an init task was created at
     ``setup``, so exactly one may fire per connection.
@@ -1028,7 +1028,7 @@ class TestConversationInitializedIsEmittedOnce:
     async def test_relay_only_emits_exactly_once(self, mock_client: MagicMock) -> None:
         channel = VoiceChannel(self.relay_only_tac())
         initialize = AsyncMock()
-        channel._provider._initialize_conversation = initialize  # type: ignore[method-assign]
+        channel._provider._initialize_orchestrated_conversation = initialize  # type: ignore[method-assign]
 
         await channel.handle_websocket(
             self.socket(
@@ -1056,7 +1056,7 @@ class TestConversationInitializedIsEmittedOnce:
         ran in orchestrated mode — i.e. a second, duplicate emitter.
         """
         channel = VoiceChannel(TAC(get_test_config()))
-        channel._provider._initialize_conversation = AsyncMock(  # type: ignore[method-assign]
+        channel._provider._initialize_orchestrated_conversation = AsyncMock(  # type: ignore[method-assign]
             return_value=("conv_orchestrated", None)
         )
 

@@ -110,8 +110,12 @@ class ConversationRelayProvider(VoiceProvider):
 
     @staticmethod
     def _is_outbound(setup_msg: SetupMessage) -> bool:
-        # Twilio reports outbound calls as "outbound-api" or "outbound-dial".
-        return (setup_msg.direction or "").lower().startswith("outbound")
+        """Whether TAC placed this call.
+
+        TAC places outbound calls through the REST API, which Twilio reports as
+        `outbound-api`. Every other direction is treated as inbound.
+        """
+        return setup_msg.direction == "outbound-api"
 
     @staticmethod
     def _caller_address(setup_msg: SetupMessage) -> str | None:
@@ -353,7 +357,7 @@ class ConversationRelayProvider(VoiceProvider):
             # teardown already released the session, which is the usual case.
             await self.channel._release_session(payload.call_sid)
 
-    async def _initialize_conversation(
+    async def _initialize_orchestrated_conversation(
         self,
         call_sid: str,
         setup_msg: SetupMessage,
@@ -363,7 +367,9 @@ class ConversationRelayProvider(VoiceProvider):
         the customer participant, and initialize the local session."""
         conversation_orchestrator_client = self.channel.tac.conversation_orchestrator_client
         if conversation_orchestrator_client is None:
-            raise RuntimeError("_initialize_conversation called without Conversation Orchestrator")
+            raise RuntimeError(
+                "_initialize_orchestrated_conversation called without Conversation Orchestrator"
+            )
 
         conversations: list[Any] = []
         for attempt in range(_POLL_ATTEMPTS):
@@ -538,7 +544,9 @@ class ConversationRelayProvider(VoiceProvider):
                     init_task = asyncio.create_task(
                         self._register_conversation(pre_created_id, call_sid, setup_msg, websocket)
                         if isinstance(pre_created_id, str) and pre_created_id
-                        else self._initialize_conversation(call_sid, setup_msg, websocket)
+                        else self._initialize_orchestrated_conversation(
+                            call_sid, setup_msg, websocket
+                        )
                     )
 
                 # Process all subsequent messages

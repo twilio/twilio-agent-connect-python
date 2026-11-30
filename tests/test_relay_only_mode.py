@@ -139,6 +139,48 @@ class TestRelayOnlyMode:
 
     @pytest.mark.no_auto_mock
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("direction", "customer"),
+        [
+            ("inbound", "+15550001111"),
+            ("outbound-api", "+15550002222"),
+        ],
+    )
+    async def test_handle_websocket_customer_follows_direction(
+        self, direction: str, customer: str
+    ) -> None:
+        """The customer is the caller on inbound calls and the dialed number on
+        outbound ones, so `author_info` never carries TAC's own caller ID."""
+        tac = TAC(relay_only_config())
+        channel = VoiceChannel(tac)
+
+        mock_ws = AsyncMock()
+        mock_ws.receive_json.side_effect = [
+            {
+                "type": "setup",
+                "callSid": "CA_relay_direction",
+                "from": "+15550001111",
+                "to": "+15550002222",
+                "direction": direction,
+            },
+            {"type": "prompt", "voicePrompt": "Hello", "final": True},
+            Exception("stop-iteration"),
+        ]
+
+        authors: list[str | None] = []
+
+        def on_message(user_message, session, memory):
+            authors.append(session.author_info.address if session.author_info else None)
+            return None
+
+        tac.on_message_ready(on_message)
+
+        await channel.handle_websocket(mock_ws)
+
+        assert authors == [customer]
+
+    @pytest.mark.no_auto_mock
+    @pytest.mark.asyncio
     async def test_call_completed_ends_local_session_without_co(self) -> None:
         """On call completed, relay-only mode ends local session without CO calls."""
         tac = TAC(relay_only_config())
