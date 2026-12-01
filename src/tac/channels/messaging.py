@@ -24,6 +24,7 @@ from tac.models.conversation import (
     ParticipantResponse,
     SendMessageActionPayload,
     SendMessageActionRequest,
+    V1ConversationParticipant,
 )
 from tac.models.memory import MemoryMode
 from tac.models.outbound import InitiateConversationResult, InitiateMessagingConversationOptions
@@ -556,6 +557,10 @@ class MessagingChannel(BaseChannel):
                     )
                     return
                 inbound_agent_address = matched
+            else:
+                inbound_agent_address = await self._v1_bridge_agent_address(
+                    conv_id, communication_data.channel_id, communication_data.author.address
+                )
 
         session = self._resolve_session(conv_id, communication_data, inbound_agent_address)
 
@@ -631,7 +636,12 @@ class MessagingChannel(BaseChannel):
         # the callback rather than waste an LLM turn on an un-replyable
         # conversation. Running it every message is free: it reuses the list
         # above, and the happy-path row issues no writes.
-        resolved = await self._reconcile_participants(session, participants)
+        recipient_participant_ids = [
+            r.participant_id for r in communication_data.recipients if r.channel == channel
+        ]
+        resolved = await self._reconcile_participants(
+            session, participants, recipient_participant_ids
+        )
         if resolved is None:
             await self._drop_inbound(
                 conv_id, channel, "Participant reconciliation failed; inbound message dropped"
@@ -893,6 +903,7 @@ class MessagingChannel(BaseChannel):
         self,
         session: ConversationSession,
         participants: list[ParticipantResponse],
+        recipient_participant_ids: list[str] | None = None,
     ) -> tuple[ParticipantResponse, ParticipantResponse | None] | None:
         """Reconcile Conversation Orchestrator's participants to the types TAC needs for sending.
 
@@ -935,6 +946,10 @@ class MessagingChannel(BaseChannel):
                 on `session.ai_agent_info`.
             participants: Already fetched by the caller — reusing that response
                 is what makes running this on every message free.
+            recipient_participant_ids: The webhook recipients' participant ids on
+                this channel. When no participant holds the agent address but one
+                of these is an agent, that agent is moved to the address instead
+                of adding a second one.
         """
         conversation_id = session.conversation_id
         channel = self.get_channel_name()
@@ -953,7 +968,27 @@ class MessagingChannel(BaseChannel):
             return any(a.channel == channel for a in p.addresses)
 
         agent_candidate = next((p for p in participants if _owns_agent_address(p)), None)
-        if agent_candidate is None:
+        # The v1 bridge's first inbound names no recipient, so the agent may have
+        # been added at another of TAC's numbers. The next inbound names that
+        # agent as recipient: move it rather than add a duplicate.
+        recipient_ids = set(recipient_participant_ids or [])
+        misaddressed_agent = (
+            None
+            if agent_candidate is not None
+            else next(
+                (
+                    p
+                    for p in participants
+                    if p.id in recipient_ids and p.type in AGENT_TYPES and _matches_channel(p)
+                ),
+                None,
+            )
+        )
+        if misaddressed_agent is not None:
+            agent_candidate = await self._readdress_agent_participant(
+                conversation_id, misaddressed_agent, agent_address
+            )
+        elif agent_candidate is None:
             agent_candidate = await self._add_agent_participant(
                 conversation_id=conversation_id,
                 agent_address=agent_address,
@@ -1021,6 +1056,109 @@ class MessagingChannel(BaseChannel):
             channel=channel,
         )
         return None
+
+    async def _v1_bridge_agent_address(
+        self, conv_id: str, channel_id: str | None, author_address: str
+    ) -> str | None:
+        """The agent address of a v1-bridged conversation, read from the v1
+        conversation's participants.
+
+        The v1 bridge sends a conversation's first inbound message with no
+        recipients. The customer's v1 participant still records the Twilio
+        number they texted, as `messaging_binding.proxy_address`. Returns
+        `None` when the conversation isn't bridged or the number can't be
+        read, leaving the caller's fallback in place.
+        """
+        service_id = self.tac.conversations_v1_bridge_service_id
+        if not service_id or not channel_id or not channel_id.startswith("CH"):
+            return None
+        channel = self.get_channel_name()
+
+        v1_participants: list[V1ConversationParticipant]
+        try:
+            v1_participants = (
+                await self.conversation_orchestrator_client.list_v1_conversation_participants(
+                    service_id, channel_id
+                )
+            )
+        except Exception as e:
+            self.logger.warning(
+                "Failed to read v1 bridge participants; falling back",
+                conversation_id=conv_id,
+                channel=channel,
+                error=str(e),
+            )
+            return None
+
+        proxy_address = next(
+            (
+                p.messaging_binding.proxy_address
+                for p in v1_participants
+                if p.messaging_binding is not None and p.messaging_binding.address == author_address
+            ),
+            None,
+        )
+        if not proxy_address:
+            self.logger.warning(
+                "No v1 bridge participant holds the author address; falling back",
+                conversation_id=conv_id,
+                channel=channel,
+            )
+            return None
+        if not self.is_default_agent_address(proxy_address):
+            self.logger.warning(
+                "v1 bridge proxy address is not a configured agent address; falling back",
+                conversation_id=conv_id,
+                channel=channel,
+                proxy_address=mask_address(proxy_address),
+            )
+            return None
+
+        self.logger.info(
+            "Resolved agent address from the v1 bridge",
+            conversation_id=conv_id,
+            channel=channel,
+            agent_address=mask_address(proxy_address),
+        )
+        return proxy_address
+
+    async def _readdress_agent_participant(
+        self,
+        conversation_id: str,
+        agent: ParticipantResponse,
+        agent_address: ParticipantAddress,
+    ) -> ParticipantResponse:
+        """Move an existing agent participant to `agent_address` on this channel,
+        keeping its other channels' addresses.
+
+        Returns the participant unchanged when the update fails: replying from
+        it is still better than adding a second agent.
+        """
+        addresses = [a for a in agent.addresses if a.channel != agent_address.channel]
+        addresses.append(agent_address)
+        try:
+            updated = await self.conversation_orchestrator_client.update_participant(
+                conversation_id=conversation_id,
+                participant_id=agent.id,
+                participant_type=agent.type,  # type: ignore[arg-type]
+                addresses=addresses,
+                name=agent.name,
+                profile_id=agent.profile_id,
+            )
+            self.logger.info(
+                "Moved the agent participant to the inbound agent address",
+                conversation_id=conversation_id,
+                participant_id=agent.id,
+            )
+            return updated
+        except Exception as e:
+            self.logger.warning(
+                "Failed to move the agent participant to the inbound agent address; using it as is",
+                conversation_id=conversation_id,
+                participant_id=agent.id,
+                error=str(e),
+            )
+            return agent
 
     def _owned_agent_address(
         self, participants: list[ParticipantResponse], channel: str

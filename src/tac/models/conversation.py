@@ -93,6 +93,14 @@ class ParticipantAddress(BaseModel):
     model_config = {"populate_by_name": True}
 
 
+class ConversationsV1Bridge(BaseModel):
+    """The Conversations v1 service a configuration captures (the v1 bridge)."""
+
+    service_id: str = Field(..., alias="serviceId", description="v1 Conversation Service SID")
+
+    model_config = {"populate_by_name": True}
+
+
 class ConversationConfiguration(BaseModel):
     """Configuration settings for a conversation response."""
 
@@ -159,6 +167,11 @@ class ConversationConfiguration(BaseModel):
         max_length=5,
         description="List of Intelligence Configuration IDs for this configuration",
     )
+    conversations_v1_bridge: ConversationsV1Bridge | None = Field(
+        None,
+        alias="conversationsV1Bridge",
+        description="Set when the configuration captures a Conversations v1 service",
+    )
     created_at: str | None = Field(
         None, alias="createdAt", description="Timestamp when this configuration was created"
     )
@@ -168,6 +181,26 @@ class ConversationConfiguration(BaseModel):
     version: int | None = Field(None, description="Version number used for optimistic locking")
 
     model_config = {"populate_by_name": True}
+
+
+class V1MessagingBinding(BaseModel):
+    """A v1 participant's messaging binding, reduced to the fields TAC reads."""
+
+    address: str | None = Field(None, description="The participant's own address")
+    proxy_address: str | None = Field(
+        None, description="The Twilio number the participant messages"
+    )
+
+
+class V1ConversationParticipant(BaseModel):
+    """A participant of a Conversations v1 conversation, reduced to the fields TAC reads.
+
+    `messaging_binding.proxy_address` on an SMS participant is the Twilio
+    number the participant texted.
+    """
+
+    sid: str = Field(..., description="v1 participant SID")
+    messaging_binding: V1MessagingBinding | None = Field(None, description="SMS binding")
 
 
 class ConversationRequest(BaseModel):

@@ -56,6 +56,9 @@ class TAC:
 
         self.conversation_orchestrator_client: ConversationClient | None = None
         self.conversation_memory_client: MemoryClient | None = None
+        self.conversations_v1_bridge_service_id: str | None = None
+        """The Conversations v1 service (`IS...`) the configuration bridges, read at
+        startup. `None` without a v1 bridge, and in ConversationRelay-only mode."""
 
         if self.config.conversation_configuration_id:
             self.conversation_orchestrator_client = ConversationClient(
@@ -76,6 +79,10 @@ class TAC:
                     "omit conversation_configuration_id to run in ConversationRelay-only mode."
                 ) from e
 
+            if configuration.conversations_v1_bridge is not None:
+                self.conversations_v1_bridge_service_id = (
+                    configuration.conversations_v1_bridge.service_id
+                )
             self.conversation_memory_client = MemoryClient(
                 store_id=configuration.memory_store_id,
                 api_key=self.config.api_key,

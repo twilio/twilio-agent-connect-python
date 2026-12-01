@@ -18,6 +18,7 @@ from tac.models.conversation import (
     ParticipantResponse,
     SendMessageActionRequest,
     UpdateConversationRequest,
+    V1ConversationParticipant,
 )
 
 _HEADER_CONFLICTING_RESOURCE_ID = "x-conflicting-resource-id"
@@ -237,6 +238,32 @@ class ConversationClient(BaseAPIClient):
         except ValueError as e:
             self.logger.error(f"Invalid JSON format when listing participants: {e}")
             return []
+
+    async def list_v1_conversation_participants(
+        self, service_id: str, conversation_sid: str
+    ) -> list[V1ConversationParticipant]:
+        """List the participants of a Conversations v1 conversation.
+
+        Used for conversations Conversation Orchestrator captures through the v1
+        bridge, whose webhooks don't say which Twilio number the customer texted.
+
+        Args:
+            service_id: The v1 Conversation Service SID (`IS...`)
+            conversation_sid: The v1 conversation SID (`CH...`)
+
+        Raises:
+            httpx.HTTPError: If the request fails
+            pydantic.ValidationError: If the response doesn't match the schema
+        """
+        url = (
+            f"{self.base_url}/v1/Services/{service_id}/Conversations/"
+            f"{conversation_sid}/Participants"
+        )
+        async with self._get_client() as client:
+            response = await client.get(url)
+            response.raise_for_status()
+            participants = response.json().get("participants", [])
+            return [V1ConversationParticipant.model_validate(p) for p in participants]
 
     async def create_conversation(
         self,
