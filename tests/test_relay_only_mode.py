@@ -18,6 +18,7 @@ from tac.channels.sms import SMSChannel
 from tac.channels.voice import VoiceChannel
 from tac.models.session import ConversationSession
 from tac.models.voice import ConversationRelayCallbackPayload
+from tests.voice_invariants import assert_no_residual_state
 
 
 def relay_only_config() -> dict:
@@ -178,6 +179,7 @@ class TestRelayOnlyMode:
         await channel.handle_websocket(mock_ws)
 
         assert authors == [customer]
+        assert_no_residual_state(channel, "CA_relay_direction")
 
     @pytest.mark.no_auto_mock
     @pytest.mark.asyncio
