@@ -71,8 +71,11 @@ class MemoryClient(BaseAPIClient):
 
         Returns:
             MemoryRetrievalResponse with observations, summaries, communications, and metadata.
-            Returns empty MemoryRetrievalResponse() if API request fails or response cannot be
-            parsed.
+            Individual invalid items are dropped (and logged); the valid ones are kept.
+
+        Raises:
+            httpx.HTTPError: If the Recall request fails.
+            ValueError: If the response is not valid JSON or not a JSON object.
         """
 
         endpoint = f"/v1/Stores/{self.store_id}/Profiles/{profile_id}/Recall"
@@ -116,26 +119,23 @@ class MemoryClient(BaseAPIClient):
                 f"Request body: {request_payload}\n"
                 f"Response: {response_text}"
             )
-            # Return empty response on API errors
-            return MemoryRetrievalResponse()
+            raise
 
-        except Exception as e:
+        except ValueError as e:
             self.logger.error(f"Failed to parse Conversation Memory response: {e}")
-            # Return empty response on parsing errors
-            return MemoryRetrievalResponse()
+            raise
 
     def _parse_recall_response(self, data: Any) -> MemoryRetrievalResponse:
         """Parse a /Recall response, dropping (and logging) invalid items.
 
         Observations, summaries, and communications are validated per item so a
         single malformed entry does not discard the valid results alongside it.
+
+        Raises:
+            ValueError: If the response is not a JSON object.
         """
         if not isinstance(data, dict):
-            self.logger.warning(
-                f"Unexpected Conversation Memory response type: {type(data).__name__}; "
-                "returning empty response"
-            )
-            return MemoryRetrievalResponse()
+            raise ValueError(f"Unexpected Conversation Memory response type: {type(data).__name__}")
 
         meta = MemoryRetrievalMeta()
         raw_meta = data.get("meta")
