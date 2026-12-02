@@ -284,12 +284,12 @@ class TestOnDtmf:
             raise ValueError(f"unexpected key {event.digit}")
 
         channel.on_dtmf(handler)
-        errors: list[Exception] = []
-        channel.tac.on_error(lambda e, ctx: errors.append(e))
+        errors: list[tuple[Exception, dict[str, Any]]] = []
+        channel.tac.on_error(lambda e, ctx: errors.append((e, ctx)))
         logger = MagicMock()
         channel._provider.logger = logger  # type: ignore[attr-defined]
 
-        await channel.handle_websocket(websocket(setup("CA_ABC"), dtmf("7")))
+        await channel.handle_websocket(websocket(setup("CA_ABC"), dtmf("7"), dtmf("8")))
 
         logged = [
             call
@@ -303,13 +303,25 @@ class TestOnDtmf:
             )
             for call in method.call_args_list
         ]
-        assert any("Error in DTMF callback" in repr(call) for call in logged)
+        logger.error.assert_any_call(
+            "Error in DTMF callback",
+            conversation_id="CA_ABC",
+            call_sid="CA_ABC",
+            error_type="ValueError",
+        )
         for call in logged:
-            assert "7" not in repr(call), f"digit leaked into log: {call}"
+            for digit in ("7", "8"):
+                assert digit not in repr(call), f"digit leaked into log: {call}"
             assert not call.kwargs.get("exc_info"), f"traceback logged: {call}"
-        # The handler's original exception still reaches on_error.
-        assert len(errors) == 1
-        assert str(errors[0]) == "unexpected key 7"
+        # The original exception reaches on_error, without the raw message, and
+        # the call carries on to the next keypress.
+        assert [str(e) for e, _ in errors] == ["unexpected key 7", "unexpected key 8"]
+        assert errors[0][1] == {
+            "conversation_id": "CA_ABC",
+            "channel": channel.get_channel_name(),
+            "call_sid": "CA_ABC",
+        }
+        assert_no_residual_state(channel, "CA_ABC")
 
     @pytest.mark.asyncio
     async def test_keypress_does_not_cancel_in_flight_stream(self) -> None:

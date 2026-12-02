@@ -259,8 +259,10 @@ class VoiceChannel(BaseChannel):
         queue behind it. Keep it quick (buffer the digit, `send_response`) and
         hand slow work such as an account lookup to `asyncio.create_task`.
 
-        Handler exceptions are logged and passed to `TAC.on_error`; the call
-        continues. TAC never logs the digit itself.
+        If the handler raises, TAC logs only the exception's type (never its
+        message or traceback, which may hold the digit), passes the original
+        exception to `TAC.on_error` with `conversation_id`, `call_sid` and
+        `channel` as context, and the call continues. TAC never logs the digit.
 
         Example:
             ```python

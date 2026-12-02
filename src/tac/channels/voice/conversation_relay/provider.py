@@ -921,6 +921,7 @@ class ConversationRelayProvider(VoiceProvider):
             self.logger.error(
                 "Error in DTMF callback",
                 conversation_id=conv_id,
+                call_sid=call_sid,
                 error_type=type(e).__name__,
             )
             await self.channel.tac.trigger_error(
