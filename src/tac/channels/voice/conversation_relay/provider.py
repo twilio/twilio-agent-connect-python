@@ -17,6 +17,7 @@ from tac.channels.voice.conversation_relay.twiml import TwiMLBuilderConversation
 from tac.channels.voice.provider import VoiceProvider
 from tac.channels.websocket_manager import WebSocketManager
 from tac.channels.websocket_protocol import WebSocketDisconnectError, WebSocketProtocol
+from tac.context.base import describe_error
 from tac.core.analytics import track_event
 from tac.core.config import TACConfig
 from tac.models.conversation import ParticipantAddress, ParticipantRequest
@@ -294,7 +295,7 @@ class ConversationRelayProvider(VoiceProvider):
                 "Voice conversation pre-create failed, ConversationRelay will create it "
                 "on the first communication",
                 call_sid=call_sid,
-                error=str(e),
+                error=describe_error(e),
                 timed_out=isinstance(e, asyncio.TimeoutError),
             )
             return None
