@@ -1,5 +1,6 @@
 """Tests for memory retrieval fallback functionality."""
 
+from typing import Any
 from unittest.mock import AsyncMock
 
 import httpx
@@ -408,6 +409,145 @@ class TestRecallFailureFallback:
 
         co.list_communications.assert_awaited_once_with(conversation_id="CH123")
         assert [c.id for c in result.communications] == ["comm_fallback"]
+
+
+def _route_http(monkeypatch: pytest.MonkeyPatch, routes: dict[str, httpx.Response]) -> None:
+    """Answer every TAC HTTP request from ``routes``, keyed by URL path suffix."""
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        for suffix, response in routes.items():
+            if request.url.path.endswith(suffix):
+                return response
+        raise AssertionError(f"Unmocked request: {request.method} {request.url}")
+
+    original = httpx.AsyncClient
+    transport = httpx.MockTransport(handler)
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        lambda *a, **k: original(*a, **{**k, "transport": transport}),
+    )
+
+
+def _tac_with_memory() -> TAC:
+    config = get_test_config_without_memory()
+    config["memory_config"] = TwilioMemoryConfig(fetch_profile_traits=False)
+    tac = TAC(TACConfig(**config))
+    tac.conversation_memory_client = MemoryClient(
+        store_id="mem_store_test", api_key="key", api_secret="secret"
+    )
+    return tac
+
+
+class TestRecalledTimestamps:
+    """Timestamps are kept as returned, whatever their format, and may be missing or null."""
+
+    @pytest.mark.asyncio
+    async def test_fallback_keeps_communications_with_null_timestamps(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        tac = _tac_with_memory()
+
+        def communication(comm_id: str, created_at: str | None) -> dict[str, Any]:
+            return {
+                "id": comm_id,
+                "conversationId": "CH123",
+                "accountId": "ACtest",
+                "author": {"address": "+12025550123", "channel": "SMS", "participantId": "PA1"},
+                "content": {"type": "TEXT", "text": "hi"},
+                "recipients": [
+                    {"address": "+15550001111", "channel": "SMS", "participantId": "PA2"}
+                ],
+                "createdAt": created_at,
+                "updatedAt": created_at,
+            }
+
+        _route_http(
+            monkeypatch,
+            {
+                "/Recall": httpx.Response(500, json={"message": "boom"}),
+                "/Conversations/CH123/Communications": httpx.Response(
+                    200,
+                    json={
+                        "communications": [
+                            communication("comm_dated", "2026-01-01T00:00:00Z"),
+                            communication("comm_null_timestamps", None),
+                        ],
+                        "meta": {"key": "communications", "pageSize": 50},
+                    },
+                ),
+            },
+        )
+        context = ConversationSession(
+            conversation_id="CH123", profile_id="mem_profile_1", channel="SMS"
+        )
+
+        result = await tac.retrieve_memory(context, query="refund")
+
+        assert result.has_memory_features is False
+        assert [c.id for c in result.communications] == ["comm_dated", "comm_null_timestamps"]
+        assert result.communications[1].created_at is None
+        assert result.communications[1].updated_at is None
+
+    @pytest.mark.asyncio
+    async def test_recall_keeps_items_with_offset_timestamps_or_no_updated_at(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        tac = _tac_with_memory()
+        offset = "2026-01-01T00:00:00.123456+00:00"
+        _route_http(
+            monkeypatch,
+            {
+                "/Recall": httpx.Response(
+                    200,
+                    json={
+                        "observations": [
+                            {
+                                "id": "obs_offset",
+                                "content": "offset timestamps",
+                                "source": "test",
+                                "createdAt": offset,
+                                "updatedAt": offset,
+                                "occurredAt": offset,
+                            },
+                            {
+                                "id": "obs_no_updated_at",
+                                "content": "no updatedAt",
+                                "source": "test",
+                                "createdAt": "2026-01-01T00:00:00Z",
+                            },
+                        ],
+                        "summaries": [
+                            {
+                                "id": "sum_offset",
+                                "content": "offset timestamps",
+                                "createdAt": offset,
+                                "updatedAt": offset,
+                            },
+                            {
+                                "id": "sum_no_updated_at",
+                                "content": "no updatedAt",
+                                "createdAt": "2026-01-01T00:00:00Z",
+                            },
+                        ],
+                        "communications": [],
+                    },
+                ),
+            },
+        )
+        context = ConversationSession(
+            conversation_id="CH123", profile_id="mem_profile_1", channel="SMS"
+        )
+
+        result = await tac.retrieve_memory(context, query="refund")
+
+        assert result.has_memory_features is True
+        assert [o.id for o in result.observations] == ["obs_offset", "obs_no_updated_at"]
+        assert result.observations[0].created_at == offset
+        assert result.observations[1].updated_at is None
+        assert [s.id for s in result.summaries] == ["sum_offset", "sum_no_updated_at"]
+        assert result.summaries[0].created_at == offset
+        assert result.summaries[1].updated_at is None
 
 
 class TestTACCommunicationConversion:

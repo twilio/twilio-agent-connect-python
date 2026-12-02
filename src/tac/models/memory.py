@@ -220,21 +220,18 @@ class ObservationInfo(BaseModel):
     created_at: str = Field(
         ...,
         alias="createdAt",
-        max_length=30,
         description="Timestamp when the observation was created",
         json_schema_extra={"example": "2025-01-15T10:30:45Z"},
     )
-    updated_at: str = Field(
-        ...,
+    updated_at: str | None = Field(
+        default=None,
         alias="updatedAt",
-        max_length=30,
         description="Timestamp when the observation was last updated",
         json_schema_extra={"example": "2025-01-15T10:30:45Z"},
     )
     occurred_at: str | None = Field(
         default=None,
         alias="occurredAt",
-        max_length=30,
         description="Timestamp when the observation originally occurred",
         json_schema_extra={"example": "2025-01-15T10:15:30Z"},
     )
@@ -275,14 +272,12 @@ class SummaryInfo(BaseModel):
     created_at: str = Field(
         ...,
         alias="createdAt",
-        max_length=30,
         description="Timestamp when the summary was created",
         json_schema_extra={"example": "2025-01-15T10:30:45Z"},
     )
-    updated_at: str = Field(
-        ...,
+    updated_at: str | None = Field(
+        default=None,
         alias="updatedAt",
-        max_length=30,
         description="Timestamp when the summary was last updated",
         json_schema_extra={"example": "2025-01-15T10:30:45Z"},
     )
@@ -295,7 +290,6 @@ class SummaryInfo(BaseModel):
     occurred_at: str | None = Field(
         default=None,
         alias="occurredAt",
-        max_length=30,
         description="Timestamp when the summary was originally created",
         json_schema_extra={"example": "2025-01-15T10:15:30Z"},
     )
