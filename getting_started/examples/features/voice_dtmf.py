@@ -34,7 +34,7 @@ load_dotenv()
 
 ACCOUNT_NUMBER_LENGTH = 8
 
-# Keyed by conversation id, cleared at call teardown (on_call_ended).
+# Keyed by conversation id, cleared in on_call_ended when the call tears down.
 buffers: dict[str, str] = {}
 account_numbers: dict[str, str] = {}
 
@@ -105,9 +105,11 @@ async def handle_dtmf(event: DtmfEvent) -> None:
     buffers[conv_id] = buffer + event.digit
 
 
+# Per-call state lives on the instance holding the call's WebSocket, so clean
+# it up in on_call_ended, which fires at teardown on that instance. In
+# orchestrated mode tac.on_conversation_ended can fire on another replica (the
+# state here would never be cleared) or before the call is over.
 async def handle_call_ended(session: ConversationSession) -> None:
-    # `on_call_ended` fires at teardown on the instance holding these dicts.
-    # `on_conversation_ended` can land on another replica, or mid-call.
     buffers.pop(session.conversation_id, None)
     account_numbers.pop(session.conversation_id, None)
 
