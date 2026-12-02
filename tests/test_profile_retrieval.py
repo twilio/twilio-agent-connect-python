@@ -94,7 +94,7 @@ def create_memory_client(tac: TAC) -> MemoryClient:
 def get_mock_profile_response() -> ProfileResponse:
     """Get a mock ProfileResponse for testing."""
     return ProfileResponse(
-        id="profile_test_123",
+        id="mem_profile_0000000000000000000test123",
         createdAt="2025-01-15T10:30:45Z",
         traits={
             "Contact": {
@@ -148,7 +148,7 @@ class TestProfileFetchingInRetrieveMemory:
 
         context = ConversationSession(
             conversation_id="conv123",
-            profile_id="profile_test_123",
+            profile_id="mem_profile_0000000000000000000test123",
             channel="SMS",
         )
 
@@ -156,7 +156,7 @@ class TestProfileFetchingInRetrieveMemory:
 
         # Verify get_profile was called with correct trait_groups
         tac.conversation_memory_client.get_profile.assert_called_once_with(
-            profile_id="profile_test_123",
+            profile_id="mem_profile_0000000000000000000test123",
             trait_groups=["Contact", "Preferences"],
         )
         assert context.profile == mock_profile
@@ -181,7 +181,7 @@ class TestProfileFetchingInRetrieveMemory:
 
         context = ConversationSession(
             conversation_id="conv123",
-            profile_id="profile_test_123",
+            profile_id="mem_profile_0000000000000000000test123",
             channel="SMS",
         )
 
@@ -189,7 +189,7 @@ class TestProfileFetchingInRetrieveMemory:
 
         # Verify get_profile was called with trait_groups=None
         tac.conversation_memory_client.get_profile.assert_called_once_with(
-            profile_id="profile_test_123",
+            profile_id="mem_profile_0000000000000000000test123",
             trait_groups=None,
         )
 
@@ -215,7 +215,7 @@ class TestProfileFetchingInRetrieveMemory:
 
         context = ConversationSession(
             conversation_id="conv123",
-            profile_id="profile_test_123",
+            profile_id="mem_profile_0000000000000000000test123",
             channel="SMS",
         )
 
@@ -236,13 +236,15 @@ class TestProfileFetchingInRetrieveMemory:
         tac.conversation_memory_client.get_profile = AsyncMock(return_value=mock_profile)
         tac.conversation_memory_client.retrieve_memory = AsyncMock(return_value=get_empty_recall())
         context = ConversationSession(
-            conversation_id="conv123", profile_id="profile_test_123", channel="SMS"
+            conversation_id="conv123",
+            profile_id="mem_profile_0000000000000000000test123",
+            channel="SMS",
         )
 
         await tac.retrieve_memory(context)
 
         tac.conversation_memory_client.get_profile.assert_awaited_once_with(
-            profile_id="profile_test_123", trait_groups=None
+            profile_id="mem_profile_0000000000000000000test123", trait_groups=None
         )
         assert context.profile == mock_profile
 
@@ -256,7 +258,9 @@ class TestProfileFetchingInRetrieveMemory:
         )
         tac.conversation_memory_client.retrieve_memory = AsyncMock(return_value=get_empty_recall())
         context = ConversationSession(
-            conversation_id="conv123", profile_id="profile_test_123", channel="SMS"
+            conversation_id="conv123",
+            profile_id="mem_profile_0000000000000000000test123",
+            channel="SMS",
         )
 
         await tac.retrieve_memory(context)
@@ -285,7 +289,9 @@ class TestProfileFetchingInRetrieveMemory:
         tac.conversation_memory_client.get_profile = slow_get_profile  # type: ignore[method-assign]
         tac.conversation_memory_client.retrieve_memory = recall  # type: ignore[method-assign]
         context = ConversationSession(
-            conversation_id="conv123", profile_id="profile_test_123", channel="SMS"
+            conversation_id="conv123",
+            profile_id="mem_profile_0000000000000000000test123",
+            channel="SMS",
         )
 
         pending = asyncio.create_task(tac.retrieve_memory(context))
@@ -306,7 +312,7 @@ class TestProfileFetchingInRetrieveMemory:
         tac.conversation_memory_client.retrieve_memory = AsyncMock(return_value=get_empty_recall())
         context = ConversationSession(
             conversation_id="conv123",
-            profile_id="profile_test_123",
+            profile_id="mem_profile_0000000000000000000test123",
             channel="SMS",
             profile=existing,
         )
@@ -327,11 +333,11 @@ class TestFetchProfile:
         mock_profile = get_mock_profile_response()
         tac.conversation_memory_client.get_profile = AsyncMock(return_value=mock_profile)
 
-        result = await tac.fetch_profile("profile_test_123")
+        result = await tac.fetch_profile("mem_profile_0000000000000000000test123")
 
         assert result == mock_profile
         tac.conversation_memory_client.get_profile.assert_awaited_once_with(
-            profile_id="profile_test_123", trait_groups=["Contact"]
+            profile_id="mem_profile_0000000000000000000test123", trait_groups=["Contact"]
         )
 
     @pytest.mark.asyncio
@@ -350,7 +356,7 @@ class TestFetchProfile:
         tac = TAC(get_test_config_with_trait_groups())
         tac.conversation_memory_client = None
 
-        assert await tac.fetch_profile("profile_test_123") is None
+        assert await tac.fetch_profile("mem_profile_0000000000000000000test123") is None
 
     @pytest.mark.asyncio
     async def test_api_failure_returns_none(self) -> None:
@@ -358,7 +364,7 @@ class TestFetchProfile:
         tac.conversation_memory_client = create_memory_client(tac)
         tac.conversation_memory_client.get_profile = AsyncMock(side_effect=RuntimeError("boom"))
 
-        assert await tac.fetch_profile("profile_test_123") is None
+        assert await tac.fetch_profile("mem_profile_0000000000000000000test123") is None
 
 
 def _make_participants() -> list[Any]:
@@ -427,7 +433,7 @@ class TestProfileInSMSChannel:
         mock_profile = get_mock_profile_response()
         tac.conversation_memory_client.lookup_profile = AsyncMock(
             return_value=ProfileLookupResponse(
-                normalizedValue="+12345678901", profiles=["profile_test_123"]
+                normalizedValue="+12345678901", profiles=["mem_profile_0000000000000000000test123"]
             )
         )
         tac.conversation_memory_client.get_profile = AsyncMock(return_value=mock_profile)
@@ -453,13 +459,13 @@ class TestProfileInSMSChannel:
 
         tac.conversation_memory_client.lookup_profile.assert_called_once()
         tac.conversation_memory_client.get_profile.assert_called_once_with(
-            profile_id="profile_test_123",
+            profile_id="mem_profile_0000000000000000000test123",
             trait_groups=["Contact"],
         )
 
         assert received_context is not None
         assert received_context.profile is not None
-        assert received_context.profile.id == "profile_test_123"
+        assert received_context.profile.id == "mem_profile_0000000000000000000test123"
         assert received_context.profile.traits["Contact"]["firstName"] == "John"
 
     @pytest.mark.asyncio
@@ -476,19 +482,19 @@ class TestProfileInSMSChannel:
         channel = SMSChannel(tac, config={"memory_mode": "always"})
 
         mock_profile_v1 = ProfileResponse(
-            id="profile_test_123",
+            id="mem_profile_0000000000000000000test123",
             createdAt="2025-01-15T10:30:45Z",
             traits={"Contact": {"firstName": "John"}},
         )
         mock_profile_v2 = ProfileResponse(
-            id="profile_test_123",
+            id="mem_profile_0000000000000000000test123",
             createdAt="2025-01-15T11:30:45Z",
             traits={"Contact": {"firstName": "Jane"}},
         )
 
         tac.conversation_memory_client.lookup_profile = AsyncMock(
             return_value=ProfileLookupResponse(
-                normalizedValue="+12345678901", profiles=["profile_test_123"]
+                normalizedValue="+12345678901", profiles=["mem_profile_0000000000000000000test123"]
             )
         )
         tac.conversation_memory_client.retrieve_memory = AsyncMock(
@@ -538,20 +544,20 @@ class TestProfileInConversationSession:
 
         session = ConversationSession(
             conversation_id="CH123456",
-            profile_id="profile_test_123",
+            profile_id="mem_profile_0000000000000000000test123",
             channel="SMS",
             profile=mock_profile,
         )
 
         assert session.profile is not None
-        assert session.profile.id == "profile_test_123"
+        assert session.profile.id == "mem_profile_0000000000000000000test123"
         assert session.profile.traits["Contact"]["firstName"] == "John"
 
     def test_conversation_session_without_profile(self) -> None:
         """Test ConversationSession can be created without profile."""
         session = ConversationSession(
             conversation_id="CH123456",
-            profile_id="profile_test_123",
+            profile_id="mem_profile_0000000000000000000test123",
             channel="SMS",
             profile=None,
         )
@@ -562,7 +568,7 @@ class TestProfileInConversationSession:
         """Test that profile defaults to None when not provided."""
         session = ConversationSession(
             conversation_id="CH123456",
-            profile_id="profile_test_123",
+            profile_id="mem_profile_0000000000000000000test123",
             channel="SMS",
             profile=None,  # Explicitly set to None (also the default)
         )
@@ -718,7 +724,7 @@ class TestCreateProfile:
         mock_response = Mock()
         mock_response.json.return_value = {
             "message": "Profile resolved and accepted for processing.",
-            "id": "mem_profile_01canonical",
+            "id": "mem_profile_01canonical000000000000000",
         }
         mock_response.raise_for_status = Mock()
 
@@ -732,7 +738,7 @@ class TestCreateProfile:
                 traits={"Contact": {"phone": "+13175551234"}},
             )
 
-        assert profile_id == "mem_profile_01canonical"
+        assert profile_id == "mem_profile_01canonical000000000000000"
         mock_http.post.assert_called_once_with(
             "https://memory.twilio.com/v1/Stores/mem_store_01abc/Profiles",
             json={"traits": {"Contact": {"phone": "+13175551234"}}},
@@ -756,7 +762,7 @@ class TestCreateProfile:
         with patch("httpx.AsyncClient") as mock_client_class:
             mock_client_class.return_value.__aenter__.return_value = mock_http
 
-            with pytest.raises(ValueError, match="missing 'id'"):
+            with pytest.raises(ValueError, match="Invalid CreateProfile response: id"):
                 await client.create_profile(traits={"Contact": {"phone": "+1"}})
 
     @pytest.mark.asyncio
@@ -799,21 +805,21 @@ class TestCreateObservation:
             mock_client_class.return_value.__aenter__.return_value = mock_http
 
             await client.create_observation(
-                profile_id="mem_profile_01canonical",
+                profile_id="mem_profile_01canonical000000000000000",
                 content="Customer prefers email",
-                conversation_ids=["conv_1"],
+                conversation_ids=["conv_conversation_00000000000000000000000001"],
                 occurred_at="2025-01-15T10:30:45+00:00",
             )
 
         mock_http.post.assert_called_once_with(
             "https://memory.twilio.com/v1/Stores/mem_store_01abc"
-            "/Profiles/mem_profile_01canonical/Observations",
+            "/Profiles/mem_profile_01canonical000000000000000/Observations",
             json={
                 "observations": [
                     {
                         "content": "Customer prefers email",
                         "source": "conversation-intelligence",
-                        "conversationIds": ["conv_1"],
+                        "conversationIds": ["conv_conversation_00000000000000000000000001"],
                         "occurredAt": "2025-01-15T10:30:45+00:00",
                     }
                 ]
@@ -839,7 +845,7 @@ class TestCreateObservation:
             mock_client_class.return_value.__aenter__.return_value = mock_http
 
             await client.create_observation(
-                profile_id="mem_profile_01canonical",
+                profile_id="mem_profile_01canonical000000000000000",
                 content="Customer prefers email",
             )
 
@@ -877,7 +883,7 @@ class TestCreateObservation:
                 mock_client_class.return_value.__aenter__.return_value = mock_http
 
                 await client.create_observation(
-                    profile_id="mem_profile_01canonical",
+                    profile_id="mem_profile_01canonical000000000000000",
                     content="Customer prefers email",
                     occurred_at=blank,
                 )
@@ -909,7 +915,7 @@ class TestCreateObservation:
             mock_client_class.return_value.__aenter__.return_value = mock_http
 
             await client.create_observation(
-                profile_id="mem_profile_01canonical",
+                profile_id="mem_profile_01canonical000000000000000",
                 content="Customer prefers email",
                 occurred_at="2025-01-15T10:30:45+00:00",
             )

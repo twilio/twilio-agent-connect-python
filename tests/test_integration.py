@@ -177,7 +177,7 @@ class TestTACIntegration:
 
         tac.conversation_memory_client.lookup_profile = AsyncMock(
             return_value=ProfileLookupResponse(
-                normalizedValue="+12345678901", profiles=["profile_test_123"]
+                normalizedValue="+12345678901", profiles=["mem_profile_0000000000000000000test123"]
             )
         )
         tac.conversation_memory_client.get_profile = AsyncMock(
@@ -207,7 +207,7 @@ class TestTACIntegration:
         assert received_context is not None
         assert received_context.conversation_id == "CH123456"
         assert received_context.channel == "SMS"
-        assert received_context.profile_id == "profile_test_123"
+        assert received_context.profile_id == "mem_profile_0000000000000000000test123"
         assert isinstance(received_memories, TACMemoryResponse)
 
     @pytest.mark.asyncio

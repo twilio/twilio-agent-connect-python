@@ -1,38 +1,80 @@
-from typing import Any, Literal
+import re
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import AfterValidator, BaseModel, Field, StringConstraints, field_validator
 
 # Memory retrieval mode for channels
 MemoryMode = Literal["always", "never", "once"]
+
+# Field formats below follow the Conversation Memory API spec (twilio_memory_v1).
+
+_TTID_SUFFIX = "[0-7][0-9a-z]{25}"
+
+ProfileId = Annotated[str, StringConstraints(pattern=rf"^mem_profile_{_TTID_SUFFIX}$")]
+"""Conversation Memory profile ID (`mem_profile_` followed by 26 characters)."""
+
+ObservationId = Annotated[str, StringConstraints(pattern=rf"^mem_observation_{_TTID_SUFFIX}$")]
+"""Conversation Memory observation ID."""
+
+SummaryId = Annotated[str, StringConstraints(pattern=rf"^mem_summary_{_TTID_SUFFIX}$")]
+"""Conversation Memory summary ID."""
+
+ConversationId = Annotated[str, StringConstraints(pattern=rf"^conv_conversation_{_TTID_SUFFIX}$")]
+"""Conversation Orchestrator conversation ID."""
+
+CommunicationId = Annotated[str, StringConstraints(pattern=rf"^conv_communication_{_TTID_SUFFIX}$")]
+"""Conversation Orchestrator communication ID."""
+
+ParticipantId = Annotated[str, StringConstraints(pattern=rf"^conv_participant_{_TTID_SUFFIX}$")]
+"""Conversation Orchestrator participant ID."""
+
+_SOURCE_PATTERN = r"^[a-zA-Z0-9 _./-]+$"
+
+_DATE_TIME = re.compile(
+    r"^\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])T([01]\d|2[0-3]):[0-5]\d:[0-5]\d(\.\d+)?"
+    r"(Z|[+-]([01]\d|2[0-3]):[0-5]\d)$"
+)
+
+
+def _check_date_time(value: str) -> str:
+    if not _DATE_TIME.match(value):
+        raise ValueError("must be an RFC 3339 date-time, such as 2025-01-15T10:30:45Z")
+    return value
+
+
+DateTime = Annotated[str, AfterValidator(_check_date_time)]
+"""RFC 3339 date-time string with a `Z` or `±HH:MM` offset."""
+
+TraitGroups = Annotated[
+    dict[str, Annotated[dict[str, Any], Field(max_length=99)]], Field(max_length=50)
+]
+"""Trait group name → trait name → value. At most 50 groups of 99 traits each."""
 
 
 class MemoryRetrievalRequest(BaseModel):
     """Request payload for retrieving conversation memories."""
 
-    conversation_id: str | None = Field(
+    conversation_id: ConversationId | None = Field(
         default=None,
         alias="conversationId",
         description="A unique identifier for the conversation using Twilio Type ID (TTID) format",
-        json_schema_extra={"example": "comms_conversation_00000000000000000000000000"},
+        json_schema_extra={"example": "conv_conversation_00000000000000000000000000"},
     )
     query: str | None = Field(
         default=None,
-        min_length=1,
         max_length=1024,
         description="Semantic search query for finding relevant memories",
         json_schema_extra={"example": "customer satisfaction feedback"},
     )
-    begin_date: str | None = Field(
+    begin_date: DateTime | None = Field(
         default=None,
         alias="beginDate",
-        max_length=30,
         description="Start date for filtering memories (inclusive)",
         json_schema_extra={"example": "2025-01-01T00:00:00Z"},
     )
-    end_date: str | None = Field(
+    end_date: DateTime | None = Field(
         default=None,
         alias="endDate",
-        max_length=30,
         description="End date for filtering memories (exclusive)",
         json_schema_extra={"example": "2025-01-31T23:59:59Z"},
     )
@@ -77,7 +119,7 @@ class MemoryRetrievalRequest(BaseModel):
 class MemoryParticipant(BaseModel):
     """Participant in a Memory communication (author or recipient)."""
 
-    id: str = Field(
+    id: ParticipantId = Field(
         ...,
         description="Participant identifier",
         json_schema_extra={"example": "conv_participant_00000000000000000000000000"},
@@ -100,7 +142,7 @@ class MemoryParticipant(BaseModel):
         default=None,
         description="Type of Participant in the Conversation",
     )
-    profile_id: str | None = Field(
+    profile_id: ProfileId | None = Field(
         default=None,
         alias="profileId",
         description="The canonical profile ID",
@@ -133,7 +175,7 @@ class MemoryCommunicationContent(BaseModel):
 class MemoryCommunication(BaseModel):
     """A communication from Memory API (historical conversation data)."""
 
-    id: str = Field(
+    id: CommunicationId = Field(
         ...,
         description="Unique communication identifier",
         json_schema_extra={"example": "conv_communication_00000000000000000000000000"},
@@ -150,13 +192,13 @@ class MemoryCommunication(BaseModel):
         description="Channel-specific ID (optional)",
         json_schema_extra={"example": "SM00000000000000000000000000000000"},
     )
-    created_at: str = Field(
-        ...,
+    created_at: DateTime | None = Field(
+        default=None,
         alias="createdAt",
         description="When communication was created",
         json_schema_extra={"example": "2025-01-15T10:15:30Z"},
     )
-    updated_at: str | None = Field(
+    updated_at: DateTime | None = Field(
         default=None,
         alias="updatedAt",
         description="When communication was last updated",
@@ -205,45 +247,50 @@ class ObservationInfo(BaseModel):
             "example": "Customer expressed satisfaction with recent product update."
         },
     )
+    occurred_at: DateTime = Field(
+        ...,
+        alias="occurredAt",
+        description="Timestamp when the observation originally occurred",
+        json_schema_extra={"example": "2025-01-15T10:15:30Z"},
+    )
     source: str = Field(
         ...,
         min_length=1,
         max_length=100,
+        pattern=_SOURCE_PATTERN,
         description="Source system that generated this observation",
         json_schema_extra={"example": "conversational-intelligence"},
     )
-    id: str = Field(
-        ...,
-        description="Unique identifier for the observation using Twilio Type ID (TTID) format",
-        json_schema_extra={"example": "mem_observation_00000000000000000000000000"},
-    )
-    created_at: str = Field(
-        ...,
-        alias="createdAt",
-        max_length=30,
-        description="Timestamp when the observation was created",
-        json_schema_extra={"example": "2025-01-15T10:30:45Z"},
-    )
-    updated_at: str = Field(
-        ...,
-        alias="updatedAt",
-        max_length=30,
-        description="Timestamp when the observation was last updated",
-        json_schema_extra={"example": "2025-01-15T10:30:45Z"},
-    )
-    occurred_at: str | None = Field(
-        default=None,
-        alias="occurredAt",
-        max_length=30,
-        description="Timestamp when the observation originally occurred",
-        json_schema_extra={"example": "2025-01-15T10:15:30Z"},
-    )
-    conversation_ids: list[str] | None = Field(
+    conversation_ids: list[ConversationId] | None = Field(
         default=None,
         alias="conversationIds",
         max_length=10,
         description="Array of conversation IDs associated with this observation",
-        json_schema_extra={"example": ["comms_conversation_00000000000000000000000000"]},
+        json_schema_extra={"example": ["conv_conversation_00000000000000000000000000"]},
+    )
+    id: ObservationId = Field(
+        ...,
+        description="Unique identifier for the observation using Twilio Type ID (TTID) format",
+        json_schema_extra={"example": "mem_observation_00000000000000000000000000"},
+    )
+    created_at: DateTime = Field(
+        ...,
+        alias="createdAt",
+        description="Timestamp when the observation was created",
+        json_schema_extra={"example": "2025-01-15T10:30:45Z"},
+    )
+    updated_at: DateTime = Field(
+        ...,
+        alias="updatedAt",
+        description="Timestamp when the observation was last updated",
+        json_schema_extra={"example": "2025-01-15T10:30:45Z"},
+    )
+    score: float | None = Field(
+        default=None,
+        ge=0.0,
+        le=1.0,
+        description="Relevance score (0.0-1.0), present when results are ranked by relevance",
+        json_schema_extra={"example": 0.85},
     )
 
     model_config = {"populate_by_name": True}
@@ -252,6 +299,13 @@ class ObservationInfo(BaseModel):
 class SummaryInfo(BaseModel):
     """A summary memory derived from observations at the end of conversations."""
 
+    source: str | None = Field(
+        default=None,
+        max_length=100,
+        pattern=_SOURCE_PATTERN,
+        description="Source system that generated the summary",
+        json_schema_extra={"example": "conversations"},
+    )
     content: str = Field(
         ...,
         min_length=1,
@@ -261,43 +315,41 @@ class SummaryInfo(BaseModel):
             "example": "Customer discussed billing concerns and was satisfied with resolution."
         },
     )
-    conversation_id: str | None = Field(
-        default=None,
+    occurred_at: DateTime = Field(
+        ...,
+        alias="occurredAt",
+        description="Timestamp when the summarized conversation occurred",
+        json_schema_extra={"example": "2025-01-15T10:15:30Z"},
+    )
+    conversation_id: ConversationId = Field(
+        ...,
         alias="conversationId",
         description="Unique identifier for the conversation using Twilio Type ID (TTID) format",
-        json_schema_extra={"example": "comms_conversation_00000000000000000000000000"},
+        json_schema_extra={"example": "conv_conversation_00000000000000000000000000"},
     )
-    id: str = Field(
+    id: SummaryId = Field(
         ...,
         description="Unique identifier for the summary using Twilio Type ID (TTID) format",
         json_schema_extra={"example": "mem_summary_00000000000000000000000000"},
     )
-    created_at: str = Field(
+    created_at: DateTime = Field(
         ...,
         alias="createdAt",
-        max_length=30,
         description="Timestamp when the summary was created",
         json_schema_extra={"example": "2025-01-15T10:30:45Z"},
     )
-    updated_at: str = Field(
+    updated_at: DateTime = Field(
         ...,
         alias="updatedAt",
-        max_length=30,
         description="Timestamp when the summary was last updated",
         json_schema_extra={"example": "2025-01-15T10:30:45Z"},
     )
-    source: str | None = Field(
+    score: float | None = Field(
         default=None,
-        max_length=100,
-        description="Source system that generated the summary",
-        json_schema_extra={"example": "conversations"},
-    )
-    occurred_at: str | None = Field(
-        default=None,
-        alias="occurredAt",
-        max_length=30,
-        description="Timestamp when the summary was originally created",
-        json_schema_extra={"example": "2025-01-15T10:15:30Z"},
+        ge=0.0,
+        le=1.0,
+        description="Relevance score (0.0-1.0), present when results are ranked by relevance",
+        json_schema_extra={"example": 0.85},
     )
 
     model_config = {"populate_by_name": True}
@@ -344,20 +396,19 @@ class MemoryRetrievalResponse(BaseModel):
 class ProfileResponse(BaseModel):
     """Response from the profile retrieval API."""
 
-    id: str = Field(
-        ...,
+    id: ProfileId | None = Field(
+        default=None,
         description="Unique identifier for the profile",
         json_schema_extra={"example": "mem_profile_00000000000000000000000000"},
     )
-    created_at: str = Field(
-        ...,
+    created_at: DateTime | None = Field(
+        default=None,
         alias="createdAt",
-        max_length=30,
         description="Timestamp when the profile was created",
         json_schema_extra={"example": "2025-01-15T10:30:45Z"},
     )
-    traits: dict[str, Any] = Field(
-        ...,
+    traits: TraitGroups | None = Field(
+        default=None,
         description="Profile traits organized by trait groups",
         json_schema_extra={
             "example": {
@@ -403,14 +454,14 @@ class ProfileLookupRequest(BaseModel):
 class ProfileLookupResponse(BaseModel):
     """Response from the profile lookup API."""
 
-    normalized_value: str = Field(
-        ...,
+    normalized_value: str | None = Field(
+        default=None,
         alias="normalizedValue",
         max_length=255,
         description="Identifier value after normalization that was used for the lookup",
         json_schema_extra={"example": "+13175556789"},
     )
-    profiles: list[str] = Field(
+    profiles: list[ProfileId] = Field(
         default_factory=list,
         max_length=100,
         description="Array of profile IDs matching the identifier",
@@ -422,6 +473,109 @@ class ProfileLookupResponse(BaseModel):
     @field_validator("profiles", mode="before")
     @classmethod
     def _coerce_null_profiles(cls, v: Any) -> Any:
-        # Conversation Memory's Lookup response omits or nulls `profiles` when no match;
-        # treat both as [].
+        # The spec doesn't mark `profiles` nullable, but the Lookup endpoint returns
+        # `profiles: null` when nothing matches; treat it like an omitted field.
         return [] if v is None else v
+
+
+class ObservationCreateRequest(BaseModel):
+    """A single observation in a create-observations request."""
+
+    content: str = Field(
+        ...,
+        min_length=1,
+        max_length=4096,
+        description="The main content of the observation",
+    )
+    occurred_at: DateTime = Field(
+        ...,
+        alias="occurredAt",
+        description="Timestamp when the observation originally occurred",
+        json_schema_extra={"example": "2025-01-15T10:15:30Z"},
+    )
+    source: str = Field(
+        ...,
+        min_length=1,
+        max_length=100,
+        pattern=_SOURCE_PATTERN,
+        description="Source system that generated this observation",
+        json_schema_extra={"example": "conversation-intelligence"},
+    )
+    conversation_ids: list[ConversationId] | None = Field(
+        default=None,
+        alias="conversationIds",
+        max_length=10,
+        description="Conversation IDs associated with this observation",
+    )
+
+    model_config = {"populate_by_name": True}
+
+
+class CreateObservationsRequest(BaseModel):
+    """Request body for the Observations endpoint (1-10 observations)."""
+
+    observations: list[ObservationCreateRequest] = Field(..., min_length=1, max_length=10)
+
+    model_config = {"populate_by_name": True}
+
+
+class SummaryCreateRequest(BaseModel):
+    """A single summary in a create-conversation-summaries request."""
+
+    source: str | None = Field(
+        default=None,
+        max_length=100,
+        pattern=_SOURCE_PATTERN,
+        description="Source system that generated the summary",
+    )
+    content: str = Field(
+        ...,
+        min_length=1,
+        max_length=4096,
+        description="The main content of the summary",
+    )
+    occurred_at: DateTime = Field(
+        ...,
+        alias="occurredAt",
+        description="Timestamp when the summarized conversation occurred",
+    )
+    conversation_id: ConversationId = Field(
+        ...,
+        alias="conversationId",
+        description="The summarized conversation",
+    )
+
+    model_config = {"populate_by_name": True}
+
+
+class CreateSummariesRequest(BaseModel):
+    """Request body for the ConversationSummaries endpoint (1-10 summaries)."""
+
+    summaries: list[SummaryCreateRequest] = Field(..., min_length=1, max_length=10)
+
+    model_config = {"populate_by_name": True}
+
+
+class CreateProfileRequest(BaseModel):
+    """Request body for creating a profile."""
+
+    traits: TraitGroups | None = Field(default=None, description="Profile traits by trait group")
+
+    model_config = {"populate_by_name": True}
+
+
+class CreateAcceptedResponse(BaseModel):
+    """202 response from the Observations and ConversationSummaries endpoints."""
+
+    message: str = Field(..., min_length=1, max_length=255, description="Confirmation message")
+
+    model_config = {"populate_by_name": True}
+
+
+class CreateProfileResponse(BaseModel):
+    """202 response from creating a profile."""
+
+    id: ProfileId = Field(..., description="Canonical profile ID")
+    message: str = Field(..., max_length=255, description="Confirmation message")
+
+    model_config = {"populate_by_name": True}

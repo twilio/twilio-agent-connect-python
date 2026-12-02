@@ -451,7 +451,7 @@ class TestProfileLookupInMemoryRetrieval:
         # Mock profile lookup
         mock_lookup_response = ProfileLookupResponse(
             normalizedValue="+13175556789",
-            profiles=["mem_profile_looked_up"],
+            profiles=["mem_profile_000000000000000000lookedup"],
         )
         tac.conversation_memory_client.lookup_profile = AsyncMock(return_value=mock_lookup_response)
 
@@ -475,7 +475,7 @@ class TestProfileLookupInMemoryRetrieval:
         await tac.retrieve_memory(session)
 
         # Profile_id should now be set
-        assert session.profile_id == "mem_profile_looked_up"
+        assert session.profile_id == "mem_profile_000000000000000000lookedup"
 
     @pytest.mark.asyncio
     async def test_retrieve_memory_with_normalized_phone_number(self) -> None:
@@ -487,7 +487,7 @@ class TestProfileLookupInMemoryRetrieval:
         # Mock profile lookup (simulating normalization)
         mock_lookup_response = ProfileLookupResponse(
             normalizedValue="+13175556789",  # Normalized format
-            profiles=["mem_profile_normalized"],
+            profiles=["mem_profile_0000000000000000normalized"],
         )
         tac.conversation_memory_client.lookup_profile = AsyncMock(return_value=mock_lookup_response)
 
@@ -516,4 +516,4 @@ class TestProfileLookupInMemoryRetrieval:
         )
 
         # Verify profile_id was assigned correctly
-        assert session.profile_id == "mem_profile_normalized"
+        assert session.profile_id == "mem_profile_0000000000000000normalized"

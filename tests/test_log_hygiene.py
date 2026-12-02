@@ -195,7 +195,16 @@ CALLS: list[tuple[str, Callable[[], BaseAPIClient], CallFactory, str, str]] = [
     (
         "create_conversation_summaries",
         _memory_client,
-        lambda c: c.create_conversation_summaries("mem_profile_1", [{"content": SECRET}]),
+        lambda c: c.create_conversation_summaries(
+            "mem_profile_1",
+            [
+                {
+                    "content": SECRET,
+                    "conversationId": "conv_conversation_00000000000000000000000001",
+                    "occurredAt": "2025-01-15T10:15:30Z",
+                }
+            ],
+        ),
         "POST",
         "/v1/Stores/mem_store_1/Profiles/mem_profile_1/ConversationSummaries",
     ),
@@ -287,7 +296,12 @@ async def test_invalid_profile_response_logs_no_traits(
 
 def test_dropped_recall_item_logs_no_content(records: list[logging.LogRecord]) -> None:
     response = _memory_client()._parse_recall_response(
-        {"observations": [{"content": SECRET, "id": 1}]}
+        {
+            "observations": [{"content": SECRET, "id": 1}],
+            "summaries": [],
+            "communications": [],
+            "meta": {"queryTime": 100},
+        }
     )
 
     assert response.observations == []
@@ -358,10 +372,33 @@ async def test_create_profile_without_id_raises_without_content() -> None:
     assert SECRET not in str(excinfo.value)
 
 
-def test_dropped_recall_meta_logs_no_content(records: list[logging.LogRecord]) -> None:
-    _memory_client()._parse_recall_response({"meta": {"queryTime": SECRET}})
+def test_invalid_recall_meta_raises_without_content(records: list[logging.LogRecord]) -> None:
+    with pytest.raises(ValueError, match="Invalid Conversation Memory Recall meta") as excinfo:
+        _memory_client()._parse_recall_response(
+            {
+                "observations": [],
+                "summaries": [],
+                "communications": [],
+                "meta": {"queryTime": SECRET},
+            }
+        )
 
-    assert "Dropping invalid Conversation Memory meta" in _logged(records)
+    assert SECRET not in str(excinfo.value)
+    assert SECRET not in _logged(records)
+
+
+@pytest.mark.asyncio
+async def test_invalid_request_body_raises_without_content(
+    records: list[logging.LogRecord],
+) -> None:
+    client = _memory_client()
+    with (
+        patch.object(client, "_get_client", _failing_client()),
+        pytest.raises(ValueError, match="Invalid CreateObservations request") as excinfo,
+    ):
+        await client.create_observation("mem_profile_1", SECRET, source=f"{SECRET}!")
+
+    assert SECRET not in str(excinfo.value)
     assert SECRET not in _logged(records)
 
 

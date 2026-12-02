@@ -87,7 +87,7 @@ def sample_memory_response() -> TACMemoryResponse:
     memory_data = MemoryRetrievalResponse(
         observations=[
             ObservationInfo(
-                id="obs1",
+                id="mem_observation_00000000000000000000000001",
                 content="Customer prefers email communication",
                 source="conversation",
                 created_at="2024-01-01T00:00:00Z",
@@ -97,9 +97,9 @@ def sample_memory_response() -> TACMemoryResponse:
         ],
         summaries=[
             SummaryInfo(
-                id="sum1",
+                id="mem_summary_00000000000000000000000001",
                 content="Previous discussion about billing issues",
-                conversation_id="conv123",
+                conversation_id="conv_conversation_00000000000000000000000001",
                 created_at="2024-01-01T00:00:00Z",
                 updated_at="2024-01-01T00:00:00Z",
                 occurred_at="2024-01-01T00:00:00Z",
@@ -107,10 +107,10 @@ def sample_memory_response() -> TACMemoryResponse:
         ],
         communications=[
             MemoryCommunication(
-                id="comm1",
+                id="conv_communication_00000000000000000000000001",
                 content=MemoryCommunicationContent(text="Hello, I need help"),
                 author=MemoryParticipant(
-                    id="part1",
+                    id="conv_participant_00000000000000000000000001",
                     name="John Doe",
                     address="+1234567890",
                     channel="SMS",
@@ -129,11 +129,11 @@ def sample_memory_response() -> TACMemoryResponse:
 def sample_context() -> ConversationSession:
     """Create a sample conversation context with profile."""
     return ConversationSession(
-        conversation_id="conv123",
-        profile_id="prof456",
+        conversation_id="conv_conversation_00000000000000000000000001",
+        profile_id="mem_profile_00000000000000000000000001",
         channel="SMS",
         profile=ProfileResponse(
-            id="prof456",
+            id="mem_profile_00000000000000000000000001",
             createdAt="2024-01-01T00:00:00Z",
             traits={"Contact": {"name": "John Doe", "email": "john@example.com"}},
         ),
@@ -306,7 +306,7 @@ def test_multiple_wrappers_no_memory_bleeding(
     memory_data_2 = MemoryRetrievalResponse(
         observations=[
             ObservationInfo(
-                id="obs2",
+                id="mem_observation_00000000000000000000000002",
                 content="Different observation for conversation 2",
                 source="conversation",
                 created_at="2024-01-02T00:00:00Z",

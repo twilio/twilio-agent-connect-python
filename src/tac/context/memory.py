@@ -6,6 +6,11 @@ from pydantic import BaseModel, ValidationError
 
 from tac.context.base import BaseAPIClient, describe_error
 from tac.models.memory import (
+    CreateAcceptedResponse,
+    CreateObservationsRequest,
+    CreateProfileRequest,
+    CreateProfileResponse,
+    CreateSummariesRequest,
     MemoryCommunication,
     MemoryRetrievalMeta,
     MemoryRetrievalRequest,
@@ -63,7 +68,7 @@ class MemoryClient(BaseAPIClient):
         Args:
             profile_id: Profile ID (TTID format)
             conversation_id: Optional conversation ID (TTID format)
-            query: Optional semantic search query (1-1024 characters)
+            query: Optional semantic search query (up to 1024 characters)
             observations_limit: Max observations to return (0-100)
             summaries_limit: Max summaries to return (0-100)
             communications_limit: Max communications to return (0-100)
@@ -75,21 +80,25 @@ class MemoryClient(BaseAPIClient):
 
         Raises:
             httpx.HTTPError: If the Recall request fails.
-            ValueError: If the response is not valid JSON or not a JSON object.
+            ValueError: If the request fails validation, or the response is not valid JSON or
+                lacks the `observations`, `summaries`, `communications` arrays or a valid `meta`.
         """
 
         endpoint = f"/v1/Stores/{self.store_id}/Profiles/{profile_id}/Recall"
         url = f"{self.base_url}{endpoint}"
 
-        request_data = MemoryRetrievalRequest(
-            conversation_id=conversation_id,
-            query=query,
-            observations_limit=observations_limit,
-            summaries_limit=summaries_limit,
-            communications_limit=communications_limit,
-            relevance_threshold=relevance_threshold,
+        request_payload = self._build_payload(
+            MemoryRetrievalRequest,
+            {
+                "conversation_id": conversation_id,
+                "query": query,
+                "observations_limit": observations_limit,
+                "summaries_limit": summaries_limit,
+                "communications_limit": communications_limit,
+                "relevance_threshold": relevance_threshold,
+            },
+            "Recall",
         )
-        request_payload = request_data.model_dump(by_alias=True, exclude_none=True)
 
         try:
             # POST request with JSON body as per API spec
@@ -120,42 +129,53 @@ class MemoryClient(BaseAPIClient):
     def _parse_recall_response(self, data: Any) -> MemoryRetrievalResponse:
         """Parse a /Recall response, dropping (and logging) invalid items.
 
-        Observations, summaries, and communications are validated per item so a
-        single malformed entry does not discard the valid results alongside it.
+        The response must have the `observations`, `summaries` and `communications`
+        arrays (at most 100 items each) and a `meta` object with `queryTime`, as the
+        API spec requires. Items are validated one by one, so a single malformed entry
+        does not discard the valid results alongside it.
 
         Raises:
-            ValueError: If the response is not a JSON object.
+            ValueError: If the response doesn't have that shape.
         """
         if not isinstance(data, dict):
             raise ValueError(f"Unexpected Conversation Memory response type: {type(data).__name__}")
 
-        meta = MemoryRetrievalMeta()
         raw_meta = data.get("meta")
-        if raw_meta is not None:
-            try:
-                meta = MemoryRetrievalMeta.model_validate(raw_meta)
-            except ValidationError as e:
-                self.logger.warning(
-                    f"Dropping invalid Conversation Memory meta: {describe_error(e)}"
-                )
+        if not isinstance(raw_meta, dict) or raw_meta.get("queryTime") is None:
+            raise ValueError("Conversation Memory Recall response is missing meta.queryTime")
+        try:
+            meta = MemoryRetrievalMeta.model_validate(raw_meta)
+        except ValidationError as e:
+            raise ValueError(
+                f"Invalid Conversation Memory Recall meta: {describe_error(e)}"
+            ) from None
 
         return MemoryRetrievalResponse(
-            observations=self._parse_items(data.get("observations"), ObservationInfo),
-            summaries=self._parse_items(data.get("summaries"), SummaryInfo),
-            communications=self._parse_items(data.get("communications"), MemoryCommunication),
+            observations=self._parse_items(data, "observations", ObservationInfo),
+            summaries=self._parse_items(data, "summaries", SummaryInfo),
+            communications=self._parse_items(data, "communications", MemoryCommunication),
             meta=meta,
         )
 
-    def _parse_items(self, items: Any, model: type[_ItemModel]) -> list[_ItemModel]:
-        """Validate a list of items into `model`, skipping invalid entries."""
-        if items is None:
-            return []
+    def _parse_items(
+        self, data: dict[str, Any], key: str, model: type[_ItemModel]
+    ) -> list[_ItemModel]:
+        """Validate `data[key]` into a list of `model`, skipping invalid entries.
+
+        Raises:
+            ValueError: If `data[key]` is missing, not a list, or longer than 100 items.
+        """
+        items = data.get(key)
         if not isinstance(items, list):
-            self.logger.warning(
-                f"Expected a list of Conversation Memory {model.__name__} but received "
-                f"{type(items).__name__}; returning empty list"
+            raise ValueError(
+                f"Conversation Memory Recall response field {key!r} must be an array, "
+                f"got {type(items).__name__}"
             )
-            return []
+        if len(items) > 100:
+            raise ValueError(
+                f"Conversation Memory Recall response field {key!r} has {len(items)} items; "
+                "the API returns at most 100"
+            )
         parsed: list[_ItemModel] = []
         for item in items:
             try:
@@ -185,6 +205,8 @@ class MemoryClient(BaseAPIClient):
             httpx.HTTPError: If the API request fails
             ValueError: If the response cannot be parsed
         """
+        if trait_groups is not None and not 1 <= len(",".join(trait_groups)) <= 256:
+            raise ValueError("trait_groups must join to 1-256 characters")
         endpoint = f"/v1/Stores/{self.store_id}/Profiles/{profile_id}"
         url = f"{self.base_url}{endpoint}"
 
@@ -198,7 +220,7 @@ class MemoryClient(BaseAPIClient):
                 response.raise_for_status()
 
                 data = response.json()
-                profile_response = ProfileResponse(**data)
+                profile_response = ProfileResponse.model_validate(data)
 
                 return profile_response
         except httpx.HTTPError as e:
@@ -251,7 +273,7 @@ class MemoryClient(BaseAPIClient):
                 response.raise_for_status()
 
                 data = response.json()
-                lookup_response = ProfileLookupResponse(**data)
+                lookup_response = ProfileLookupResponse.model_validate(data)
 
                 return lookup_response
         except httpx.HTTPError as e:
@@ -291,12 +313,13 @@ class MemoryClient(BaseAPIClient):
 
         Raises:
             httpx.HTTPError: If the API request fails.
-            ValueError: If the response does not contain an `id` field.
+            ValueError: If `traits` exceeds the spec's limits, or the response lacks a valid
+                `id` and `message`.
         """
         endpoint = f"/v1/Stores/{self.store_id}/Profiles"
         url = f"{self.base_url}{endpoint}"
 
-        payload: dict[str, Any] = {"traits": traits}
+        payload = self._build_payload(CreateProfileRequest, {"traits": traits}, "CreateProfile")
 
         try:
             async with self._get_client() as client:
@@ -307,10 +330,10 @@ class MemoryClient(BaseAPIClient):
             self.logger.error(f"Failed to create profile: {describe_error(e)}")
             raise
 
-        profile_id = data.get("id") if isinstance(data, dict) else None
-        if not isinstance(profile_id, str):
-            raise ValueError("CreateProfile response missing 'id' field")
-        return profile_id
+        try:
+            return CreateProfileResponse.model_validate(data).id
+        except ValidationError as e:
+            raise ValueError(f"Invalid CreateProfile response: {describe_error(e)}") from None
 
     async def create_observation(
         self,
@@ -335,36 +358,65 @@ class MemoryClient(BaseAPIClient):
                 Defaults to the current time when omitted or blank.
 
         Returns:
-            Dict with created observation details
+            The response body, e.g. `{"message": "Observations creation accepted"}`
 
         Raises:
             httpx.HTTPError: If the API request fails
+            ValueError: If the observation fails the spec's validation (content 1-4096
+                characters, `source` 1-100 of letters, digits, space and `_./-`, an RFC 3339
+                `occurred_at`, at most 10 `conv_conversation_` IDs), or the response lacks a
+                `message`.
         """
         endpoint = f"/v1/Stores/{self.store_id}/Profiles/{profile_id}/Observations"
         url = f"{self.base_url}{endpoint}"
 
-        observation: dict[str, Any] = {
-            "content": content,
-            "source": source,
-        }
-        if conversation_ids:
-            observation["conversationIds"] = conversation_ids
         if occurred_at is None or not occurred_at.strip():
             occurred_at = datetime.now(timezone.utc).isoformat()
-        observation["occurredAt"] = occurred_at
-
-        payload: dict[str, Any] = {"observations": [observation]}
+        payload = self._build_payload(
+            CreateObservationsRequest,
+            {
+                "observations": [
+                    {
+                        "content": content,
+                        "source": source,
+                        "occurredAt": occurred_at,
+                        "conversationIds": conversation_ids or None,
+                    }
+                ]
+            },
+            "CreateObservations",
+        )
 
         try:
             async with self._get_client() as client:
                 response = await client.post(url, json=payload)
                 response.raise_for_status()
                 result: dict[str, Any] = response.json()
-                return result
-
         except httpx.HTTPError as e:
             self.logger.error(f"Failed to create observation: {describe_error(e)}")
             raise
+
+        self._validate_accepted(result, "CreateObservations")
+        return result
+
+    @staticmethod
+    def _build_payload(model: type[BaseModel], data: dict[str, Any], operation: str) -> Any:
+        """Validate a request body against the spec and dump it with API field names.
+
+        Raises:
+            ValueError: If the body fails validation (the message holds no field values).
+        """
+        try:
+            return model.model_validate(data).model_dump(by_alias=True, exclude_none=True)
+        except ValidationError as e:
+            raise ValueError(f"Invalid {operation} request: {describe_error(e)}") from None
+
+    def _validate_accepted(self, data: Any, operation: str) -> None:
+        """Check a 202 body has the `message` the spec requires."""
+        try:
+            CreateAcceptedResponse.model_validate(data)
+        except ValidationError as e:
+            raise ValueError(f"Invalid {operation} response: {describe_error(e)}") from None
 
     async def create_conversation_summaries(
         self,
@@ -387,23 +439,28 @@ class MemoryClient(BaseAPIClient):
 
         Raises:
             httpx.HTTPError: If the API request fails
+            ValueError: If `summaries` isn't 1-10 summaries that pass the spec's validation
+                (content 1-4096 characters, a `conv_conversation_` ID, an RFC 3339
+                `occurredAt`, an optional `source` of up to 100 letters, digits, space and
+                `_./-`), or the response lacks a `message`.
         """
         endpoint = f"/v1/Stores/{self.store_id}/Profiles/{profile_id}/ConversationSummaries"
         url = f"{self.base_url}{endpoint}"
 
-        payload: dict[str, Any] = {
-            "summaries": summaries,
-        }
+        payload = self._build_payload(
+            CreateSummariesRequest, {"summaries": summaries}, "CreateConversationSummaries"
+        )
 
         try:
             async with self._get_client() as client:
                 response = await client.post(url, json=payload)
                 response.raise_for_status()
                 result: dict[str, str] = response.json()
-                return result
-
         except httpx.HTTPError as e:
             self.logger.error(
                 f"Failed to create {len(summaries)} conversation summaries: {describe_error(e)}"
             )
             raise
+
+        self._validate_accepted(result, "CreateConversationSummaries")
+        return result

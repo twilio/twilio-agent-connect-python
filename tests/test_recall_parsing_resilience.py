@@ -2,7 +2,9 @@
 
 A single malformed item (bad field value or missing required field) must not
 collapse the entire response to empty; valid items should still be returned.
-A failed request or a response that isn't a JSON object raises, so
+A failed request, a response that isn't a JSON object, or one missing the
+`observations`/`summaries`/`communications` arrays or `meta.queryTime` the spec
+requires raises, so
 ``TAC.retrieve_memory`` can fall back to Conversation Orchestrator.
 """
 
@@ -13,6 +15,15 @@ import pytest
 
 from tac.context.memory import MemoryClient
 from tac.models.memory import MemoryRetrievalResponse
+
+OBS_1 = "mem_observation_00000000000000000000000001"
+OBS_2 = "mem_observation_00000000000000000000000002"
+SUM_1 = "mem_summary_00000000000000000000000001"
+SUM_2 = "mem_summary_00000000000000000000000002"
+COMM_1 = "conv_communication_00000000000000000000000001"
+COMM_2 = "conv_communication_00000000000000000000000002"
+COMM_BAD = "conv_communication_0000000000000000000000000b"
+PROFILE_ID = "mem_profile_00000000000000000000000001"
 
 
 def _make_client() -> MemoryClient:
@@ -28,6 +39,7 @@ def _valid_observation(obs_id: str) -> dict:
         "content": "Customer prefers email contact.",
         "source": "conversational-intelligence",
         "id": obs_id,
+        "occurredAt": "2025-01-15T10:15:30Z",
         "createdAt": "2025-01-15T10:30:45Z",
         "updatedAt": "2025-01-15T10:30:45Z",
     }
@@ -37,6 +49,8 @@ def _valid_summary(summary_id: str) -> dict:
     return {
         "content": "Customer resolved a billing issue.",
         "id": summary_id,
+        "conversationId": "conv_conversation_00000000000000000000000001",
+        "occurredAt": "2025-01-15T10:15:30Z",
         "createdAt": "2025-01-15T10:30:45Z",
         "updatedAt": "2025-01-15T10:30:45Z",
     }
@@ -46,7 +60,7 @@ def _valid_communication(comm_id: str) -> dict:
     return {
         "id": comm_id,
         "author": {
-            "id": "conv_participant_1",
+            "id": "conv_participant_00000000000000000000000001",
             "name": "John Doe",
             "address": "+12025551234",
             "channel": "SMS",
@@ -72,7 +86,7 @@ async def _call_retrieve(recall_payload: dict) -> MemoryRetrievalResponse:
     mock_client.__aexit__ = AsyncMock(return_value=None)
 
     with patch("httpx.AsyncClient", return_value=mock_client):
-        return await client.retrieve_memory(profile_id="mem_profile_01abc")
+        return await client.retrieve_memory(profile_id=PROFILE_ID)
 
 
 class TestRecallParsingResilience:
@@ -80,12 +94,12 @@ class TestRecallParsingResilience:
     async def test_invalid_observation_does_not_drop_valid_items(self) -> None:
         payload = {
             "observations": [
-                _valid_observation("mem_observation_1"),
+                _valid_observation(OBS_1),
                 {"content": "missing required id and timestamps"},  # invalid
-                _valid_observation("mem_observation_2"),
+                _valid_observation(OBS_2),
             ],
-            "summaries": [_valid_summary("mem_summary_1")],
-            "communications": [_valid_communication("conv_communication_1")],
+            "summaries": [_valid_summary(SUM_1)],
+            "communications": [_valid_communication(COMM_1)],
             "meta": {"queryTime": 100},
         }
 
@@ -93,12 +107,12 @@ class TestRecallParsingResilience:
 
         # The two valid observations survive; the invalid one is dropped.
         assert [o.id for o in result.observations] == [
-            "mem_observation_1",
-            "mem_observation_2",
+            OBS_1,
+            OBS_2,
         ]
         # Other sections are untouched.
-        assert [s.id for s in result.summaries] == ["mem_summary_1"]
-        assert [c.id for c in result.communications] == ["conv_communication_1"]
+        assert [s.id for s in result.summaries] == [SUM_1]
+        assert [c.id for c in result.communications] == [COMM_1]
         assert result.meta.query_time == 100
 
     @pytest.mark.asyncio
@@ -106,16 +120,17 @@ class TestRecallParsingResilience:
         payload = {
             "observations": [],
             "summaries": [
-                _valid_summary("mem_summary_1"),
+                _valid_summary(SUM_1),
                 {"content": ""},  # invalid: content min_length=1, missing id/timestamps
-                _valid_summary("mem_summary_2"),
+                _valid_summary(SUM_2),
             ],
             "communications": [],
+            "meta": {"queryTime": 100},
         }
 
         result = await _call_retrieve(payload)
 
-        assert [s.id for s in result.summaries] == ["mem_summary_1", "mem_summary_2"]
+        assert [s.id for s in result.summaries] == [SUM_1, SUM_2]
 
     @pytest.mark.asyncio
     async def test_invalid_communication_does_not_drop_valid_items(self) -> None:
@@ -123,36 +138,55 @@ class TestRecallParsingResilience:
             "observations": [],
             "summaries": [],
             "communications": [
-                _valid_communication("conv_communication_1"),
-                {"id": "conv_communication_bad"},  # invalid: missing author/content/recipients
-                _valid_communication("conv_communication_2"),
+                _valid_communication(COMM_1),
+                {"id": COMM_BAD},  # invalid: missing author/content/recipients
+                _valid_communication(COMM_2),
             ],
+            "meta": {"queryTime": 100},
         }
 
         result = await _call_retrieve(payload)
 
         assert [c.id for c in result.communications] == [
-            "conv_communication_1",
-            "conv_communication_2",
+            COMM_1,
+            COMM_2,
         ]
 
     @pytest.mark.asyncio
-    async def test_invalid_meta_falls_back_to_defaults(self) -> None:
+    async def test_invalid_meta_raises(self) -> None:
         payload = {
-            "observations": [_valid_observation("mem_observation_1")],
-            "summaries": [_valid_summary("mem_summary_1")],
-            "communications": [_valid_communication("conv_communication_1")],
+            "observations": [_valid_observation(OBS_1)],
+            "summaries": [_valid_summary(SUM_1)],
+            "communications": [_valid_communication(COMM_1)],
             "meta": {"queryTime": "not-a-number"},  # invalid: queryTime must be an int
         }
 
-        result = await _call_retrieve(payload)
+        # The spec requires meta.queryTime, so an invalid meta rejects the whole response
+        # (and TAC falls back to Conversation Orchestrator) rather than defaulting it.
+        with pytest.raises(ValueError, match="Invalid Conversation Memory Recall meta"):
+            await _call_retrieve(payload)
 
-        # Valid items still parse.
-        assert [o.id for o in result.observations] == ["mem_observation_1"]
-        assert [s.id for s in result.summaries] == ["mem_summary_1"]
-        assert [c.id for c in result.communications] == ["conv_communication_1"]
-        # Invalid meta is dropped and falls back to defaults.
-        assert result.meta.query_time is None
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("drop", "match"),
+        [
+            ("observations", "'observations' must be an array"),
+            ("summaries", "'summaries' must be an array"),
+            ("communications", "'communications' must be an array"),
+            ("meta", "missing meta.queryTime"),
+        ],
+    )
+    async def test_missing_required_field_raises(self, drop: str, match: str) -> None:
+        payload = {
+            "observations": [],
+            "summaries": [],
+            "communications": [],
+            "meta": {"queryTime": 100},
+        }
+        del payload[drop]
+
+        with pytest.raises(ValueError, match=match):
+            await _call_retrieve(payload)
 
 
 class TestRecallFailures:
@@ -181,4 +215,4 @@ class TestRecallFailures:
         )
 
         with pytest.raises(error):
-            await _make_client().retrieve_memory(profile_id="mem_profile_01abc")
+            await _make_client().retrieve_memory(profile_id=PROFILE_ID)

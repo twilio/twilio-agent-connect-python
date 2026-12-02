@@ -18,7 +18,7 @@ def sample_memory_response() -> TACMemoryResponse:
     memory_data = MemoryRetrievalResponse(
         observations=[
             ObservationInfo(
-                id="obs1",
+                id="mem_observation_00000000000000000000000001",
                 content="Customer prefers email communication",
                 source="conversation",
                 created_at="2024-01-01T00:00:00Z",
@@ -36,13 +36,13 @@ def sample_memory_response() -> TACMemoryResponse:
 def sample_context() -> ConversationSession:
     """Create a sample conversation context with profile."""
     profile = ProfileResponse(
-        id="profile1",
+        id="mem_profile_00000000000000000000000001",
         created_at="2024-01-01T00:00:00Z",
         traits={"Contact": {"email": "test@example.com"}},
     )
     return ConversationSession(
         conversation_id="conv1",
-        profile_id="profile1",
+        profile_id="mem_profile_00000000000000000000000001",
         channel="SMS",
         profile=profile,
         phone_number="+1234567890",

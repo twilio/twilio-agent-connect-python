@@ -417,24 +417,24 @@ class TestTACCommunicationConversion:
         """Test that Memory communications populate Memory-only fields correctly."""
         # Create a Memory communication with Memory-only fields
         memory_comm = MemoryCommunication(
-            id="mem_comm_123",
+            id="conv_communication_00000000000000000000000123",
             author=MemoryParticipant(
-                id="author_123",
+                id="conv_participant_00000000000000000000000123",
                 name="John Doe",
                 type="CUSTOMER",
                 address="+15551234567",
                 channel="SMS",
-                profileId="profile_456",
+                profileId="mem_profile_00000000000000000000000456",
             ),
             content=MemoryCommunicationContent(text="Hello from Memory"),
             recipients=[
                 MemoryParticipant(
-                    id="recipient_789",
+                    id="conv_participant_00000000000000000000000789",
                     name="AI Agent",
                     type="AI_AGENT",
                     address="+15559876543",
                     channel="SMS",
-                    profileId="profile_agent",
+                    profileId="mem_profile_000000000000000000000agent",
                 )
             ],
             channelId="SM123",
@@ -457,10 +457,10 @@ class TestTACCommunicationConversion:
         comm = tac_response.communications[0]
 
         # Check Memory-only fields are populated
-        assert comm.author.id == "author_123"
+        assert comm.author.id == "conv_participant_00000000000000000000000123"
         assert comm.author.name == "John Doe"
         assert comm.author.type == "CUSTOMER"
-        assert comm.author.profile_id == "profile_456"
+        assert comm.author.profile_id == "mem_profile_00000000000000000000000456"
 
         # Check Conversation Orchestrator-only fields are None
         assert comm.author.participant_id is None
@@ -470,7 +470,7 @@ class TestTACCommunicationConversion:
         assert comm.content.type is None
 
         # Check common fields
-        assert comm.id == "mem_comm_123"
+        assert comm.id == "conv_communication_00000000000000000000000123"
         assert comm.author.address == "+15551234567"
         assert comm.content.text == "Hello from Memory"
         assert comm.channel_id == "SM123"
@@ -666,14 +666,14 @@ class TestTACCommunicationConversion:
     def test_tac_communication_author_with_agent_type(self):
         """Test TACCommunicationAuthor handles AGENT participant type."""
         memory_comm = MemoryCommunication(
-            id="mem_comm_agent",
+            id="conv_communication_000000000000000000000agent",
             author=MemoryParticipant(
-                id="author_agent",
+                id="conv_participant_000000000000000000000agent",
                 name="Agent System",
                 type="AGENT",
                 address="+18887608751",
                 channel="SMS",
-                profileId="profile_agent",
+                profileId="mem_profile_000000000000000000000agent",
             ),
             content=MemoryCommunicationContent(text="Agent message"),
             recipients=[],
@@ -699,9 +699,9 @@ class TestTACCommunicationConversion:
     def test_tac_communication_author_with_unknown_type(self):
         """Test TACCommunicationAuthor handles UNKNOWN participant type."""
         memory_comm = MemoryCommunication(
-            id="mem_comm_unknown",
+            id="conv_communication_00000000000000000000unknwn",
             author=MemoryParticipant(
-                id="author_unknown",
+                id="conv_participant_00000000000000000000unknwn",
                 name="Unknown Entity",
                 type="UNKNOWN",
                 address="unknown@example.com",
@@ -732,11 +732,11 @@ class TestTACCommunicationConversion:
         """Test TACCommunicationAuthor accepts all valid participant types."""
         valid_types = ["HUMAN_AGENT", "CUSTOMER", "AI_AGENT", "AGENT", "UNKNOWN"]
 
-        for participant_type in valid_types:
+        for index, participant_type in enumerate(valid_types):
             memory_comm = MemoryCommunication(
-                id=f"mem_comm_{participant_type.lower()}",
+                id=f"conv_communication_{index:026d}",
                 author=MemoryParticipant(
-                    id=f"author_{participant_type.lower()}",
+                    id=f"conv_participant_{index:026d}",
                     name=f"{participant_type} User",
                     type=participant_type,
                     address="+12025551234",
