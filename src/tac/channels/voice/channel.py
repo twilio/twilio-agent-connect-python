@@ -6,6 +6,8 @@ from collections.abc import AsyncGenerator, Awaitable, Callable
 from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Any
 
+from twilio.twiml.voice_response import VoiceResponse
+
 if TYPE_CHECKING:
     from twilio.rest import Client
 
@@ -26,10 +28,11 @@ from tac.models.voice import (
     TwiMLRequest,
     VoiceTwiMLOptions,
 )
+from tac.utils.redaction import mask_phone
 from tac.utils.timestamps import elapsed_ms, parse_iso8601
 
 from .conversation_relay import ConversationRelayProviderConfig
-from .provider import VoiceProviderConfig
+from .provider import VoiceProviderConfig, is_unconfigured_dialed_number
 
 InboundCallTwiMLHandler = Callable[[TwiMLRequest], Awaitable[VoiceTwiMLOptions]]
 CallStatusHandler = Callable[[CallStatusEvent], Awaitable[None]]
@@ -261,10 +264,30 @@ class VoiceChannel(BaseChannel):
         ``host_twiml_options`` is typed against the ``VoiceTwiMLOptions`` base —
         the active provider defines the concrete shape it expects (e.g.
         ``VoiceTwiMLOptionsConversationRelay``) and validates it at runtime.
+
+        A call whose dialed phone number (`To`) is not in `config.phone_numbers`
+        is answered with `<Reject/>` and reported through `TAC.on_error` with
+        `dropped_inbound`, as messaging does for an unconfigured recipient.
+        SIP (`sip:`) and Twilio Client (`client:`) calls are not checked.
         """
+        if twiml_request is not None:
+            dialed = twiml_request.to_number
+            if is_unconfigured_dialed_number(dialed, self.tac.config.phone_numbers):
+                return await self._reject_unconfigured_call(twiml_request.call_sid, dialed)
         return await self._provider.handle_incoming_call(
             twiml_request, host_twiml_options=host_twiml_options
         )
+
+    async def _reject_unconfigured_call(self, call_sid: str | None, dialed: str | None) -> str:
+        reason = "Rejected inbound call to a number not in the configured phone_numbers"
+        self.logger.error(reason, call_sid=call_sid, dialed=mask_phone(dialed))
+        await self.tac.trigger_error(
+            RuntimeError(reason),
+            {"call_sid": call_sid, "channel": CO_VOICE_CHANNEL, "dropped_inbound": True},
+        )
+        response = VoiceResponse()
+        response.reject()
+        return str(response)
 
     async def handle_twilio_provider_callback(
         self,

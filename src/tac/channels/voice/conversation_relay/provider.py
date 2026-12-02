@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any
 from pydantic import BaseModel, ValidationError
 
 from tac.channels.voice.conversation_relay.twiml import TwiMLBuilderConversationRelay
-from tac.channels.voice.provider import VoiceProvider
+from tac.channels.voice.provider import VoiceProvider, is_unconfigured_dialed_number
 from tac.channels.websocket_manager import WebSocketManager
 from tac.channels.websocket_protocol import WebSocketDisconnectError, WebSocketProtocol
 from tac.context.base import describe_error
@@ -446,20 +446,25 @@ class ConversationRelayProvider(VoiceProvider):
         # adopted here.
         #
         # TAC's address for THIS call is the dialed number from the setup
-        # message, not blindly the default `phone_number` — a call may have
-        # come in on any number in the configured allowlist. Fall back to the
-        # default (guaranteed non-None: VoiceChannel requires at least one of
-        # phone_number/phone_numbers and TACConfig back-fills the default)
-        # if the dialed number is missing or not one of ours.
+        # message — a call may have come in on any number in the configured
+        # allowlist. A phone number outside it gets no agent: guessing the
+        # default would misroute handoff. (`handle_incoming_call` rejects such
+        # calls; this is reached only when the host served its own TwiML.)
+        # A missing dialed number or a SIP/client URI uses the default, since
+        # `phone_numbers` says nothing about those.
         cfg = self.channel.tac.config
         dialed = self._agent_address(setup_msg)
-        if dialed is not None and dialed not in cfg.phone_numbers:
+        agent_number: str | None
+        if is_unconfigured_dialed_number(dialed, cfg.phone_numbers):
             self.logger.warning(
-                "Inbound call to a number not in the configured set; using default",
+                "Call to a number not in the configured phone_numbers; agent left unresolved",
                 dialed=mask_phone(dialed),
             )
-            dialed = None
-        agent_number = dialed or cfg.phone_number
+            agent_number = None
+        elif dialed is not None and dialed in cfg.phone_numbers:
+            agent_number = dialed
+        else:
+            agent_number = cfg.phone_number
         agent_participant = (
             self.channel._find_agent_participant(participants, "VOICE", agent_number)
             if agent_number is not None

@@ -19,6 +19,17 @@ from tac.models.voice import TwiMLRequest, VoiceTwiMLOptions
 if TYPE_CHECKING:
     from tac.channels.voice.channel import VoiceChannel
 
+# SIP and Twilio Client calls address the agent with a URI, not a phone number,
+# so `phone_numbers` can't vouch for them either way.
+_NON_PHONE_ADDRESS_PREFIXES = ("sip:", "client:")
+
+
+def is_unconfigured_dialed_number(dialed: str | None, phone_numbers: list[str]) -> bool:
+    """Whether `dialed` is a phone number outside the configured `phone_numbers`."""
+    if not dialed or dialed.lower().startswith(_NON_PHONE_ADDRESS_PREFIXES):
+        return False
+    return dialed not in phone_numbers
+
 
 class VoiceProvider:
     """Base class for a ``VoiceChannel``'s real-time media provider.

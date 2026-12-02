@@ -321,20 +321,14 @@ class TestVoiceChannel:
         assert session.ai_agent_info.participant_id == "part_agent"
         assert session.ai_agent_info.address == "+15559990000"
 
-    @pytest.mark.asyncio
-    async def test_initialize_conversation_unconfigured_dialed_number_falls_back(self) -> None:
-        """An inbound call dialed to a number NOT in `phone_numbers` logs a
-        warning and falls back to the default `phone_number` for agent
-        resolution (provider.py's not-in-allowlist branch)."""
+    @staticmethod
+    def _agent_resolution_fixture(conv_id: str) -> tuple[TAC, VoiceChannel]:
         tac = TAC(get_test_config())  # phone_number="+15551234567", no extra phone_numbers
         channel = VoiceChannel(tac)
-
-        conversation = ConversationResponse(
-            id="conv_fallback", accountId="ACtest123", status="ACTIVE"
-        )
+        conversation = ConversationResponse(id=conv_id, accountId="ACtest123", status="ACTIVE")
         customer = ParticipantResponse(
             id="part_customer",
-            conversationId="conv_fallback",
+            conversationId=conv_id,
             accountId="ACtest123",
             name="Customer",
             type="CUSTOMER",
@@ -342,26 +336,55 @@ class TestVoiceChannel:
         )
         agent = ParticipantResponse(
             id="part_agent",
-            conversationId="conv_fallback",
+            conversationId=conv_id,
             accountId="ACtest123",
             name="Agent",
             type="AGENT",
             addresses=[ParticipantAddress(channel="VOICE", address="+15551234567")],
         )
-
         co_client = MagicMock()
         co_client.list_conversations = AsyncMock(return_value=[conversation])
         co_client.list_participants = AsyncMock(return_value=[customer, agent])
         tac.conversation_orchestrator_client = co_client
+        return tac, channel
 
+    @pytest.mark.asyncio
+    async def test_initialize_orchestrated_conversation_unconfigured_number_leaves_agent_unset(
+        self,
+    ) -> None:
+        """A call dialed to a phone number NOT in `phone_numbers` does not fall
+        back to the default `phone_number`: the agent is left unresolved."""
+        _, channel = self._agent_resolution_fixture("conv_unconfigured")
         setup_msg = SetupMessage(
             type="setup",
-            callSid="CALL_FALLBACK",
-            **{"from": "+15559998888", "to": "+19998887777", "direction": "inbound"},
+            callSid="CALL_UNCONFIGURED",
+            **{"from": "+15559998888", "to": "+15550009999", "direction": "inbound"},
         )
 
         conv_id, _ = await channel._provider._initialize_orchestrated_conversation(
-            "CALL_FALLBACK", setup_msg, MagicMock()
+            "CALL_UNCONFIGURED", setup_msg, MagicMock()
+        )
+
+        assert channel._conversations[conv_id].ai_agent_info is None
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "dialed", ["sip:agent@example.sip.twilio.com", "client:agent", "SIP:agent@example.com"]
+    )
+    async def test_initialize_orchestrated_conversation_sip_or_client_uses_default(
+        self, dialed: str
+    ) -> None:
+        """SIP and Twilio Client calls dial a URI, not a phone number, so the
+        agent resolves from the default `phone_number`."""
+        _, channel = self._agent_resolution_fixture("conv_sip")
+        setup_msg = SetupMessage(
+            type="setup",
+            callSid="CALL_SIP",
+            **{"from": "+15559998888", "to": dialed, "direction": "inbound"},
+        )
+
+        conv_id, _ = await channel._provider._initialize_orchestrated_conversation(
+            "CALL_SIP", setup_msg, MagicMock()
         )
 
         session = channel._conversations[conv_id]
@@ -737,6 +760,74 @@ class TestVoiceChannel:
         assert 'conversationConfiguration="conv_configuration_test123"' in twiml
         assert "</Connect>" in twiml
         assert "</Response>" in twiml
+
+    @pytest.mark.asyncio
+    async def test_handle_incoming_call_rejects_unconfigured_dialed_number(self) -> None:
+        """A call to a phone number outside `phone_numbers` gets `<Reject/>`,
+        skips pre-creation and the customizer, and fires `on_error` with
+        `dropped_inbound`."""
+        tac = TAC(get_test_config())
+        channel = VoiceChannel(tac)
+        customizer = AsyncMock(return_value=VoiceTwiMLOptionsConversationRelay())
+        channel.on_inbound_call_twiml(customizer)
+        on_error = MagicMock()
+        tac.on_error(on_error)
+        request = TwiMLRequest(From="+15559876543", To="+15550009999", CallSid="CA_UNCONF")
+        client = tac.conversation_orchestrator_client
+        assert client is not None
+
+        with patch.object(client, "create_or_reuse_conversation", AsyncMock()) as create:
+            twiml = await channel.handle_incoming_call(request)
+
+        assert "<Reject />" in twiml
+        assert "<Connect" not in twiml
+        create.assert_not_called()
+        customizer.assert_not_called()
+        on_error.assert_called_once()
+        error, context = on_error.call_args.args
+        assert isinstance(error, RuntimeError)
+        assert context == {"call_sid": "CA_UNCONF", "channel": "VOICE", "dropped_inbound": True}
+
+    @pytest.mark.asyncio
+    async def test_handle_incoming_call_accepts_non_default_configured_number(self) -> None:
+        config = get_test_config()
+        config["phone_numbers"] = ["+15551234567", "+15559990000"]
+        tac = TAC(config)
+        channel = VoiceChannel(tac)
+        on_error = MagicMock()
+        tac.on_error(on_error)
+        request = TwiMLRequest(From="+15559876543", To="+15559990000", CallSid="CA_OK")
+        client = tac.conversation_orchestrator_client
+        assert client is not None
+
+        with patch.object(
+            client, "create_or_reuse_conversation", AsyncMock(return_value=("conv_ok", False))
+        ):
+            twiml = await channel.handle_incoming_call(request)
+
+        assert "<ConversationRelay" in twiml
+        assert "<Reject" not in twiml
+        on_error.assert_not_called()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("dialed", ["sip:agent@example.sip.twilio.com", "client:agent"])
+    async def test_handle_incoming_call_does_not_check_sip_or_client(self, dialed: str) -> None:
+        tac = TAC(get_test_config())
+        channel = VoiceChannel(tac)
+        on_error = MagicMock()
+        tac.on_error(on_error)
+        request = TwiMLRequest(From="+15559876543", To=dialed, CallSid="CA_SIP")
+        client = tac.conversation_orchestrator_client
+        assert client is not None
+
+        with patch.object(
+            client, "create_or_reuse_conversation", AsyncMock(return_value=("conv_sip", False))
+        ):
+            twiml = await channel.handle_incoming_call(request)
+
+        assert "<ConversationRelay" in twiml
+        assert "<Reject" not in twiml
+        on_error.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_handle_incoming_call_routes_to_pre_created_conversation(self) -> None:
