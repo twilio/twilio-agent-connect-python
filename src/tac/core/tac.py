@@ -6,7 +6,7 @@ from typing import Any
 
 from pydantic import ValidationError
 
-from tac.context.base import BaseAPIClient, PartnerConnector
+from tac.context.base import BaseAPIClient, PartnerConnector, describe_error
 from tac.context.conversation import ConversationClient
 from tac.context.knowledge import KnowledgeClient
 from tac.context.memory import MemoryClient
@@ -311,12 +311,12 @@ class TAC:
         except Exception as e:
             if self.conversation_orchestrator_client is None:
                 self.logger.warning(
-                    f"Memory retrieval failed: {e}. No Conversation Orchestrator fallback "
-                    "available; returning empty memory."
+                    f"Memory retrieval failed: {describe_error(e)}. No Conversation "
+                    "Orchestrator fallback available; returning empty memory."
                 )
                 return TACMemoryResponse([])
             self.logger.warning(
-                f"Memory retrieval failed: {e}. "
+                f"Memory retrieval failed: {describe_error(e)}. "
                 "Falling back to Conversation Orchestrator Communications API."
             )
             communications = await self.conversation_orchestrator_client.list_communications(

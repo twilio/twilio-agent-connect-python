@@ -4,15 +4,18 @@ import json
 import logging
 from collections.abc import Awaitable, Callable, Iterator
 from typing import Any
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
 import pytest
 
+from tac import TAC, TACConfig
 from tac.channels.base import BaseChannel
+from tac.channels.voice import VoiceChannel
 from tac.context.base import BaseAPIClient, describe_error
 from tac.context.conversation import ConversationClient
 from tac.context.memory import MemoryClient
+from tac.core.config import TwilioMemoryConfig
 from tac.models.conversation import (
     ActionParticipantRef,
     ActionTextContent,
@@ -23,6 +26,8 @@ from tac.models.conversation import (
     SendMessageActionPayload,
     SendMessageActionRequest,
 )
+from tac.models.session import ConversationSession
+from tac.models.voice import TwiMLRequest
 
 # Not phone- or email-shaped, so the log scrubber can't hide a leak.
 SECRET = "end-user-secret-text"
@@ -401,3 +406,57 @@ def test_unparseable_participant_added_logs_no_content() -> None:
 
     channel.logger.debug.assert_called_once()
     assert SECRET not in str(channel.logger.mock_calls)
+
+
+def _tac(**overrides: Any) -> TAC:
+    config = TACConfig(
+        account_sid="ACtest123",
+        auth_token="test_token_123",
+        api_key="SK123",
+        api_secret="test_api_token",
+        conversation_configuration_id="conv_configuration_test123",
+        phone_number="+15551234567",
+        voice_public_domain="example.com",
+        **overrides,
+    )
+    # setup_logging() would replace the handler the records fixture added.
+    with patch("tac.core.tac.setup_logging"):
+        return TAC(config)
+
+
+@pytest.mark.asyncio
+async def test_failed_voice_pre_create_logs_no_response_content(
+    records: list[logging.LogRecord],
+) -> None:
+    tac = _tac()
+    client = tac.conversation_orchestrator_client
+    assert client is not None
+    request = TwiMLRequest(From="+15559876543", To="+15551234567", CallSid="CA123")
+
+    with patch.object(client, "_get_client", _responding_client({"name": RESPONSE_SECRET})):
+        await VoiceChannel(tac).handle_incoming_call(request)
+
+    assert "Voice conversation pre-create failed" in _logged(records)
+    assert RESPONSE_SECRET not in _logged(records)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("with_orchestrator", [True, False], ids=["fallback", "no_fallback"])
+async def test_failed_memory_retrieval_logs_no_query(
+    records: list[logging.LogRecord], with_orchestrator: bool
+) -> None:
+    tac = _tac(memory_config=TwilioMemoryConfig(fetch_profile_traits=False))
+    tac.conversation_memory_client = _memory_client()
+    co = tac.conversation_orchestrator_client
+    assert co is not None
+    if not with_orchestrator:
+        tac.conversation_orchestrator_client = None
+    session = ConversationSession(
+        conversation_id="CH123", profile_id="mem_profile_1", channel="SMS"
+    )
+
+    with patch.object(co, "list_communications", AsyncMock(return_value=[])):
+        await tac.retrieve_memory(session, query=SECRET + "x" * 1024)
+
+    assert "Memory retrieval failed" in _logged(records)
+    assert SECRET not in _logged(records)
