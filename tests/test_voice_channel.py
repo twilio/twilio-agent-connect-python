@@ -358,7 +358,7 @@ class TestVoiceChannel:
         setup_msg = SetupMessage(
             type="setup",
             callSid="CALL_UNCONFIGURED",
-            **{"from": "+15559998888", "to": "+15550009999", "direction": "inbound"},
+            **{"from": "+15559998888", "to": "+15555555551", "direction": "inbound"},
         )
 
         conv_id, _ = await channel._provider._initialize_orchestrated_conversation(
@@ -772,7 +772,7 @@ class TestVoiceChannel:
         channel.on_inbound_call_twiml(customizer)
         on_error = MagicMock()
         tac.on_error(on_error)
-        request = TwiMLRequest(From="+15559876543", To="+15550009999", CallSid="CA_UNCONF")
+        request = TwiMLRequest(From="+15559876543", To="+15555555551", CallSid="CA_UNCONF")
         client = tac.conversation_orchestrator_client
         assert client is not None
 
@@ -791,12 +791,12 @@ class TestVoiceChannel:
     @pytest.mark.asyncio
     async def test_handle_incoming_call_accepts_non_default_configured_number(self) -> None:
         config = get_test_config()
-        config["phone_numbers"] = ["+15551234567", "+15559990000"]
+        config["phone_numbers"] = ["+15551234567", "+15555555550"]
         tac = TAC(config)
         channel = VoiceChannel(tac)
         on_error = MagicMock()
         tac.on_error(on_error)
-        request = TwiMLRequest(From="+15559876543", To="+15559990000", CallSid="CA_OK")
+        request = TwiMLRequest(From="+15559876543", To="+15555555550", CallSid="CA_OK")
         client = tac.conversation_orchestrator_client
         assert client is not None
 
