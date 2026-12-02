@@ -34,7 +34,7 @@ load_dotenv()
 
 ACCOUNT_NUMBER_LENGTH = 8
 
-# Keyed by conversation id, cleared when the call ends.
+# Keyed by conversation id, cleared at call teardown (on_call_ended).
 buffers: dict[str, str] = {}
 account_numbers: dict[str, str] = {}
 
@@ -105,13 +105,15 @@ async def handle_dtmf(event: DtmfEvent) -> None:
     buffers[conv_id] = buffer + event.digit
 
 
-async def handle_conversation_ended(session: ConversationSession) -> None:
+async def handle_call_ended(session: ConversationSession) -> None:
+    # `on_call_ended` fires at teardown on the instance holding these dicts.
+    # `on_conversation_ended` can land on another replica, or mid-call.
     buffers.pop(session.conversation_id, None)
     account_numbers.pop(session.conversation_id, None)
 
 
 voice_channel.on_dtmf(handle_dtmf)
-tac.on_conversation_ended(handle_conversation_ended)
+voice_channel.on_call_ended(handle_call_ended)
 
 
 if __name__ == "__main__":

@@ -915,11 +915,13 @@ class ConversationRelayProvider(VoiceProvider):
         try:
             await handler(event)
         except Exception as e:
+            # Log only the exception type: its message and traceback can carry
+            # the digit (e.g. `ValueError(event.digit)`). `on_error` still gets
+            # the original exception.
             self.logger.error(
                 "Error in DTMF callback",
                 conversation_id=conv_id,
-                error=str(e),
-                exc_info=True,
+                error_type=type(e).__name__,
             )
             await self.channel.tac.trigger_error(
                 e,

@@ -277,6 +277,41 @@ class TestOnDtmf:
                 assert "9" not in repr(call), f"digit leaked into log: {call}"
 
     @pytest.mark.asyncio
+    async def test_digit_is_never_logged_when_handler_raises(self) -> None:
+        channel = relay_only_channel()
+
+        async def handler(event: DtmfEvent) -> None:
+            raise ValueError(f"unexpected key {event.digit}")
+
+        channel.on_dtmf(handler)
+        errors: list[Exception] = []
+        channel.tac.on_error(lambda e, ctx: errors.append(e))
+        logger = MagicMock()
+        channel._provider.logger = logger  # type: ignore[attr-defined]
+
+        await channel.handle_websocket(websocket(setup("CA_ABC"), dtmf("7")))
+
+        logged = [
+            call
+            for method in (
+                logger.debug,
+                logger.info,
+                logger.warning,
+                logger.error,
+                logger.exception,
+                logger.critical,
+            )
+            for call in method.call_args_list
+        ]
+        assert any("Error in DTMF callback" in repr(call) for call in logged)
+        for call in logged:
+            assert "7" not in repr(call), f"digit leaked into log: {call}"
+            assert not call.kwargs.get("exc_info"), f"traceback logged: {call}"
+        # The handler's original exception still reaches on_error.
+        assert len(errors) == 1
+        assert str(errors[0]) == "unexpected key 7"
+
+    @pytest.mark.asyncio
     async def test_keypress_does_not_cancel_in_flight_stream(self) -> None:
         """Twilio sends a separate `interrupt` for that when `interruptible`
         includes dtmf; a keypress alone leaves streaming alone."""
