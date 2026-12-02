@@ -121,16 +121,17 @@ VoiceMessage = SetupMessage | PromptMessage | InterruptMessage | DtmfMessage
 
 @dataclass(frozen=True)
 class DtmfEvent:
-    """One ConversationRelay keypress, as delivered to `VoiceChannel.on_dtmf`."""
+    """One ConversationRelay keypress, as delivered to a `DtmfHandler`."""
 
-    digit: str
-    """The key pressed: `0`-`9`, `*`, `#`, or `A`-`D`."""
     conversation_id: str | None
-    """`None` only when the call's conversation couldn't be initialized."""
+    """`None` only when the keypress has no conversation: ConversationRelay's
+    `setup` carried no `callSid`, or an orchestrated-mode lookup failed."""
     call_sid: str | None
     """`None` only when ConversationRelay's `setup` message carried no `callSid`."""
+    digit: str
+    """The key pressed: `0`-`9`, `*`, `#`, or `A`-`D`."""
     session: ConversationSession | None
-    """The live session; present whenever `conversation_id` is."""
+    """Present whenever `conversation_id` is."""
 
 
 class ConversationRelayCallbackPayload(BaseModel):

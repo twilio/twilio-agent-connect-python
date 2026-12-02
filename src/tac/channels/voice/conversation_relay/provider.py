@@ -895,8 +895,16 @@ class ConversationRelayProvider(VoiceProvider):
         """
         try:
             dtmf_msg = DtmfMessage(**data)
-        except ValidationError:
-            self.logger.warning("Malformed DTMF message", conversation_id=conv_id)
+        except ValidationError as e:
+            # Only each error's location and message: pydantic's `input` would
+            # carry the raw value.
+            self.logger.debug(
+                "Invalid or unrecognized WebSocket message, skipping",
+                validation_errors=[
+                    {"path": ".".join(str(part) for part in err["loc"]), "message": err["msg"]}
+                    for err in e.errors()
+                ],
+            )
             return
 
         self.logger.debug("DTMF keypress", conversation_id=conv_id, call_sid=call_sid)
@@ -907,9 +915,9 @@ class ConversationRelayProvider(VoiceProvider):
 
         session = self.channel._conversations.get(conv_id) if conv_id else None
         event = DtmfEvent(
-            digit=dtmf_msg.digit,
             conversation_id=conv_id,
             call_sid=call_sid,
+            digit=dtmf_msg.digit,
             session=session,
         )
         try:

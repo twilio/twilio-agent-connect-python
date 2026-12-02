@@ -258,10 +258,26 @@ class TestOnDtmf:
         recorder = Recorder(channel)
         channel.on_dtmf(recorder)
 
-        await channel.handle_websocket(websocket(setup("CA_9"), {"type": "dtmf"}, dtmf("6")))
+        logger = MagicMock()
+        channel._provider.logger = logger  # type: ignore[attr-defined]
+
+        await channel.handle_websocket(
+            websocket(setup("CA_X"), {"type": "dtmf"}, {"type": "dtmf", "digit": 5}, dtmf("6"))
+        )
 
         assert [e.digit for e in recorder.events] == ["6"]
-        assert_no_residual_state(channel, "CA_9")
+        skipped = [
+            call
+            for call in logger.debug.call_args_list
+            if call.args == ("Invalid or unrecognized WebSocket message, skipping",)
+        ]
+        assert [call.kwargs["validation_errors"] for call in skipped] == [
+            [{"path": "digit", "message": "Field required"}],
+            [{"path": "digit", "message": "Input should be a valid string"}],
+        ]
+        # pydantic's `input` (the raw value) is never logged.
+        assert all("5" not in repr(call) for call in skipped)
+        assert_no_residual_state(channel, "CA_X")
 
     @pytest.mark.asyncio
     async def test_digit_is_never_logged(self) -> None:

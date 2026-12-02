@@ -240,12 +240,12 @@ class VoiceChannel(BaseChannel):
         self._on_call_ended = callback
 
     def on_dtmf(self, callback: DtmfHandler) -> None:
-        """Register a handler for caller keypresses (ConversationRelay only).
+        """Register a handler for DTMF keypresses, called once per key in order.
 
-        Called once per key, in order. Requires `dtmf_detection=True` on the
-        ConversationRelay TwiML options; without it Twilio sends nothing and
-        this never fires. Digits aren't buffered, so accumulating a multi-digit
-        entry (an account number, a PIN) is the handler's job.
+        Requires `dtmf_detection=True` on the ConversationRelay TwiML options;
+        without it Twilio sends nothing and this never fires. Digits aren't
+        buffered, so accumulating a multi-digit entry (an account number, a PIN)
+        is the handler's job.
 
         A keypress initializes the conversation just as a prompt does, since a
         caller can type without ever speaking, so `send_response` works on it
@@ -254,15 +254,15 @@ class VoiceChannel(BaseChannel):
         in-flight streaming on their own: that's a separate `interrupt`
         message, sent when `interruptible` includes `dtmf`.
 
-        The handler runs on the call's WebSocket message loop, which waits for
-        it before reading the next message, so later speech and interrupts
-        queue behind it. Keep it quick (buffer the digit, `send_response`) and
-        hand slow work such as an account lookup to `asyncio.create_task`.
-
         If the handler raises, TAC logs only the exception's type (never its
         message or traceback, which may hold the digit), passes the original
         exception to `TAC.on_error` with `conversation_id`, `call_sid` and
         `channel` as context, and the call continues. TAC never logs the digit.
+
+        The handler runs on the call's WebSocket message loop, which waits for
+        it before reading the next message, so later speech and interrupts
+        queue behind it. Keep it quick (buffer the digit, `send_response`) and
+        hand slow work such as an account lookup to `asyncio.create_task`.
 
         Example:
             ```python
