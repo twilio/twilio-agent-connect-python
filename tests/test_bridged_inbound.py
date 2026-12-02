@@ -1,4 +1,4 @@
-"""Inbound SMS through the Conversations v1 bridge.
+"""Inbound SMS and WhatsApp through the Conversations v1 bridge.
 
 The bridge sends the first inbound message with no recipients, so the agent
 address the customer texted has to come from the v1 conversation's
@@ -16,7 +16,10 @@ import httpx
 import pytest
 
 from tac import TAC
+from tac.channels.messaging import MessagingChannel
+from tac.channels.rcs import RCSChannel
 from tac.channels.sms import SMSChannel
+from tac.channels.whatsapp import WhatsAppChannel
 from tac.models.conversation import (
     ConversationConfiguration,
     ParticipantAddress,
@@ -33,14 +36,14 @@ V1_CONVERSATION = "CH00000000000000000000000000000000"
 CONV_ID = "conv_conversation_00000000000000000000000000"
 
 
-def _participant(pid: str, ptype: str, address: str) -> ParticipantResponse:
+def _participant(pid: str, ptype: str, address: str, channel: str = "SMS") -> ParticipantResponse:
     return ParticipantResponse(
         id=pid,
         conversationId=CONV_ID,
         accountId="ACtest",
         name=address,
         type=ptype,  # type: ignore[arg-type]
-        addresses=[ParticipantAddress(channel="SMS", address=address)],
+        addresses=[ParticipantAddress(channel=channel, address=address)],  # type: ignore[arg-type]
     )
 
 
@@ -48,7 +51,9 @@ def _customer() -> ParticipantResponse:
     return _participant("PA_cust", "CUSTOMER", CUSTOMER)
 
 
-def _v1_participants(proxy_address: str) -> list[V1ConversationParticipant]:
+def _v1_participants(
+    proxy_address: str, customer_address: str = CUSTOMER
+) -> list[V1ConversationParticipant]:
     return [
         V1ConversationParticipant.model_validate(
             {"sid": "MB_agent", "identity": proxy_address, "messaging_binding": None}
@@ -59,7 +64,7 @@ def _v1_participants(proxy_address: str) -> list[V1ConversationParticipant]:
                 "identity": None,
                 "messaging_binding": {
                     "type": "sms",
-                    "address": CUSTOMER,
+                    "address": customer_address,
                     "proxy_address": proxy_address,
                 },
             }
@@ -68,7 +73,10 @@ def _v1_participants(proxy_address: str) -> list[V1ConversationParticipant]:
 
 
 def _inbound(
-    channel_id: str | None = None, recipients: list[dict[str, str]] | None = None
+    channel_id: str | None = None,
+    recipients: list[dict[str, str]] | None = None,
+    channel: str = "SMS",
+    author: str = CUSTOMER,
 ) -> dict[str, Any]:
     return {
         "eventType": "COMMUNICATION_CREATED",
@@ -78,8 +86,8 @@ def _inbound(
             "accountId": "ACtest",
             "channelId": channel_id,
             "content": {"type": "TEXT", "text": "hello"},
-            "author": {"address": CUSTOMER, "channel": "SMS", "participantId": "PA_cust"},
-            "recipients": [{"channel": "SMS", **r} for r in (recipients or [])],
+            "author": {"address": author, "channel": channel, "participantId": "PA_cust"},
+            "recipients": [{"channel": channel, **r} for r in (recipients or [])],
         },
     }
 
@@ -114,15 +122,22 @@ def tac(bridge_service_id: str | None) -> Iterator[TAC]:
                 "api_secret": "s",
                 "conversation_configuration_id": "conv_configuration_test",
                 "phone_numbers": [AGENT_A, AGENT_B],
+                "whatsapp_numbers": [f"whatsapp:{AGENT_A}", f"whatsapp:{AGENT_B}"],
+                "rcs_sender_ids": ["rcs:agent_a", "rcs:agent_b"],
             }
         )
 
 
 class Harness:
-    """An SMS channel with its Conversation Orchestrator calls mocked."""
+    """A messaging channel with its Conversation Orchestrator calls mocked."""
 
-    def __init__(self, tac: TAC, participants: list[ParticipantResponse]) -> None:
-        self.channel = SMSChannel(tac)
+    def __init__(
+        self,
+        tac: TAC,
+        participants: list[ParticipantResponse],
+        channel_class: type[MessagingChannel] = SMSChannel,
+    ) -> None:
+        self.channel = channel_class(tac)
         client = tac.conversation_orchestrator_client
         assert client is not None
         self.client = client
@@ -133,11 +148,13 @@ class Harness:
             side_effect=AssertionError("unexpected v1 lookup")
         )
         self.sessions: list[ConversationSession] = []
+        self.errors: list[tuple[Exception, dict[str, Any]]] = []
 
         def on_message(_message: str, session: ConversationSession, _memory: Any) -> None:
             self.sessions.append(session)
 
         tac.on_message_ready(on_message)
+        tac.on_error(lambda error, context: self.errors.append((error, context)))
 
     @property
     def add(self) -> AsyncMock:
@@ -190,14 +207,34 @@ async def test_lookup_failure_falls_back_to_default_number(tac: TAC) -> None:
 
 
 @pytest.mark.asyncio
-async def test_ignores_unconfigured_v1_proxy_address(tac: TAC) -> None:
+async def test_drops_message_when_v1_proxy_address_is_not_configured(tac: TAC) -> None:
     h = Harness(tac, [_customer()])
     h.v1_lookup.side_effect = None
     h.v1_lookup.return_value = _v1_participants("+15550000999")
+
+    await h.channel.process_webhook(_inbound(channel_id=V1_CONVERSATION))
+
+    assert h.sessions == []
+    h.add.assert_not_awaited()
+    assert len(h.errors) == 1
+    error, context = h.errors[0]
+    assert "unconfigured agent address" in str(error)
+    assert context["dropped_inbound"] is True
+    assert context["channel"] == "SMS"
+    assert len(context["recipients"]) == 1
+    assert "+15550000999" not in json.dumps(context)
+
+
+@pytest.mark.asyncio
+async def test_falls_back_when_no_v1_participant_holds_the_author(tac: TAC) -> None:
+    h = Harness(tac, [_customer()])
+    h.v1_lookup.side_effect = None
+    h.v1_lookup.return_value = _v1_participants(AGENT_B, "+15550000199")
     h.add.return_value = _participant("PA_agent", "AI_AGENT", AGENT_A)
 
     await h.channel.process_webhook(_inbound(channel_id=V1_CONVERSATION))
 
+    assert h.errors == []
     assert h.sessions[0].ai_agent_info is not None
     assert h.sessions[0].ai_agent_info.address == AGENT_A
 
@@ -230,19 +267,35 @@ async def test_after_failed_lookup_next_message_corrects_agent_instead_of_adding
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("bridge_service_id", [None])
-async def test_reuses_agent_recipient_at_other_address_without_bridge(tac: TAC) -> None:
+async def test_does_not_move_agent_recipient_without_bridge(tac: TAC) -> None:
     h = Harness(tac, [_customer(), _participant("PA_agent", "AI_AGENT", AGENT_A)])
-    h.update.return_value = _participant("PA_agent", "AI_AGENT", AGENT_B)
+    h.add.return_value = _participant("PA_agent2", "AI_AGENT", AGENT_B)
+
+    await h.channel.process_webhook(
+        _inbound(
+            channel_id=V1_CONVERSATION,
+            recipients=[{"address": AGENT_B, "participantId": "PA_agent"}],
+        )
+    )
+
+    h.update.assert_not_awaited()
+    h.add.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_does_not_move_agent_recipient_on_conversation_not_bridged(tac: TAC) -> None:
+    h = Harness(tac, [_customer(), _participant("PA_agent", "AI_AGENT", AGENT_A)])
+    h.add.return_value = _participant("PA_agent2", "AI_AGENT", AGENT_B)
 
     await h.channel.process_webhook(
         _inbound(recipients=[{"address": AGENT_B, "participantId": "PA_agent"}])
     )
 
-    h.add.assert_not_awaited()
-    h.update.assert_awaited_once()
+    h.update.assert_not_awaited()
+    h.add.assert_awaited_once()
     assert h.sessions[0].ai_agent_info is not None
     assert h.sessions[0].ai_agent_info.address == AGENT_B
-    assert h.sessions[0].ai_agent_info.participant_id == "PA_agent"
+    assert h.sessions[0].ai_agent_info.participant_id == "PA_agent2"
 
 
 @pytest.mark.asyncio
@@ -254,7 +307,10 @@ async def test_still_answers_from_reused_agent_when_correction_fails(tac: TAC) -
     )
 
     await h.channel.process_webhook(
-        _inbound(recipients=[{"address": AGENT_B, "participantId": "PA_agent"}])
+        _inbound(
+            channel_id=V1_CONVERSATION,
+            recipients=[{"address": AGENT_B, "participantId": "PA_agent"}],
+        )
     )
 
     h.add.assert_not_awaited()
@@ -311,7 +367,10 @@ class TestNonBridgedPathUnchanged:
         h.add.return_value = _participant("PA_agent2", "AI_AGENT", AGENT_B)
 
         await h.channel.process_webhook(
-            _inbound(recipients=[{"address": AGENT_B, "participantId": "PA_cust"}])
+            _inbound(
+                channel_id=V1_CONVERSATION,
+                recipients=[{"address": AGENT_B, "participantId": "PA_cust"}],
+            )
         )
 
         h.update.assert_not_awaited()
@@ -319,6 +378,71 @@ class TestNonBridgedPathUnchanged:
         assert h.sessions[0].ai_agent_info is not None
         assert h.sessions[0].ai_agent_info.address == AGENT_B
         assert h.sessions[0].ai_agent_info.participant_id == "PA_agent2"
+
+
+WA_B = f"whatsapp:{AGENT_B}"
+WA_CUSTOMER = f"whatsapp:{CUSTOMER}"
+
+
+class TestOtherChannels:
+    @pytest.mark.asyncio
+    async def test_whatsapp_adds_agent_at_v1_proxy_address(self, tac: TAC) -> None:
+        h = Harness(
+            tac,
+            [_participant("PA_cust", "CUSTOMER", WA_CUSTOMER, "WHATSAPP")],
+            WhatsAppChannel,
+        )
+        h.v1_lookup.side_effect = None
+        h.v1_lookup.return_value = _v1_participants(WA_B, WA_CUSTOMER)
+        h.add.return_value = _participant("PA_agent", "AI_AGENT", WA_B, "WHATSAPP")
+
+        await h.channel.process_webhook(
+            _inbound(channel_id=V1_CONVERSATION, channel="WHATSAPP", author=WA_CUSTOMER)
+        )
+
+        h.v1_lookup.assert_awaited_once_with(SERVICE_ID, V1_CONVERSATION)
+        assert [(a.channel, a.address) for a in h.add.await_args.kwargs["addresses"]] == [
+            ("WHATSAPP", WA_B)
+        ]
+        assert h.sessions[0].ai_agent_info is not None
+        assert h.sessions[0].ai_agent_info.address == WA_B
+
+    @pytest.mark.asyncio
+    async def test_whatsapp_drops_message_when_proxy_address_is_not_configured(
+        self, tac: TAC
+    ) -> None:
+        h = Harness(
+            tac,
+            [_participant("PA_cust", "CUSTOMER", WA_CUSTOMER, "WHATSAPP")],
+            WhatsAppChannel,
+        )
+        h.v1_lookup.side_effect = None
+        h.v1_lookup.return_value = _v1_participants("whatsapp:+15550000999", WA_CUSTOMER)
+
+        await h.channel.process_webhook(
+            _inbound(channel_id=V1_CONVERSATION, channel="WHATSAPP", author=WA_CUSTOMER)
+        )
+
+        h.add.assert_not_awaited()
+        assert len(h.errors) == 1
+        assert h.errors[0][1]["dropped_inbound"] is True
+
+    @pytest.mark.asyncio
+    async def test_rcs_never_calls_v1_and_falls_back(self, tac: TAC) -> None:
+        h = Harness(
+            tac,
+            [_participant("PA_cust", "CUSTOMER", "rcs:+15550000100", "RCS")],
+            RCSChannel,
+        )
+        h.add.return_value = _participant("PA_agent", "AI_AGENT", "rcs:agent_a", "RCS")
+
+        await h.channel.process_webhook(
+            _inbound(channel_id=V1_CONVERSATION, channel="RCS", author="rcs:+15550000100")
+        )
+
+        h.v1_lookup.assert_not_awaited()
+        assert h.sessions[0].ai_agent_info is not None
+        assert h.sessions[0].ai_agent_info.address == "rcs:agent_a"
 
 
 @pytest.mark.asyncio

@@ -33,6 +33,9 @@ from tac.utils.conversation_metadata import fit_conversation_metadata
 from tac.utils.redaction import mask_address
 from tac.utils.timestamps import elapsed_ms
 
+# RCS can't be bridged and v1 chat participants carry no messaging binding.
+_V1_BRIDGE_LOOKUP_CHANNELS = frozenset({"SMS", "WHATSAPP"})
+
 logger = get_logger(__name__)
 
 
@@ -538,29 +541,19 @@ class MessagingChannel(BaseChannel):
                     None,
                 )
                 if matched is None:
-                    masked_recipients = [mask_address(r.address) for r in channel_recipients]
-                    self.logger.error(
-                        "Inbound message addressed to a number not in this channel's "
-                        "configured set; dropping",
-                        conversation_id=conv_id,
-                        channel=channel,
-                        recipients=masked_recipients,
-                    )
-                    await self.tac.trigger_error(
-                        RuntimeError("Inbound message to an unconfigured agent address; dropped"),
-                        {
-                            "conversation_id": conv_id,
-                            "channel": channel,
-                            "dropped_inbound": True,
-                            "recipients": masked_recipients,
-                        },
+                    await self._drop_unconfigured_inbound(
+                        conv_id, [r.address for r in channel_recipients]
                     )
                     return
                 inbound_agent_address = matched
             else:
-                inbound_agent_address = await self._v1_bridge_agent_address(
+                proxy_address = await self._v1_bridge_proxy_address(
                     conv_id, communication_data.channel_id, communication_data.author.address
                 )
+                if proxy_address is not None and not self.is_default_agent_address(proxy_address):
+                    await self._drop_unconfigured_inbound(conv_id, [proxy_address])
+                    return
+                inbound_agent_address = proxy_address
 
         session = self._resolve_session(conv_id, communication_data, inbound_agent_address)
 
@@ -636,9 +629,15 @@ class MessagingChannel(BaseChannel):
         # the callback rather than waste an LLM turn on an un-replyable
         # conversation. Running it every message is free: it reuses the list
         # above, and the happy-path row issues no writes.
-        recipient_participant_ids = [
-            r.participant_id for r in communication_data.recipients if r.channel == channel
-        ]
+        # Only the bridge leaves an agent at the wrong number. On other grouped
+        # conversations a recipient agent at another address may be serving
+        # another of TAC's numbers, so it must not be moved.
+        recipient_participant_ids = (
+            [r.participant_id for r in communication_data.recipients if r.channel == channel]
+            if self.derive_inbound_agent_from_recipients
+            and self._is_v1_bridged_conversation(communication_data.channel_id)
+            else []
+        )
         resolved = await self._reconcile_participants(
             session, participants, recipient_participant_ids
         )
@@ -1057,22 +1056,51 @@ class MessagingChannel(BaseChannel):
         )
         return None
 
-    async def _v1_bridge_agent_address(
+    def _is_v1_bridged_conversation(self, channel_id: str | None) -> bool:
+        return bool(self.tac.conversations_v1_bridge_service_id) and bool(
+            channel_id and channel_id.startswith("CH")
+        )
+
+    async def _drop_unconfigured_inbound(self, conv_id: str, recipients: list[str]) -> None:
+        channel = self.get_channel_name()
+        masked_recipients = [mask_address(r) for r in recipients]
+        self.logger.error(
+            "Inbound message addressed to a number not in this channel's configured set; dropping",
+            conversation_id=conv_id,
+            channel=channel,
+            recipients=masked_recipients,
+        )
+        await self.tac.trigger_error(
+            RuntimeError("Inbound message to an unconfigured agent address; dropped"),
+            {
+                "conversation_id": conv_id,
+                "channel": channel,
+                "dropped_inbound": True,
+                "recipients": masked_recipients,
+            },
+        )
+
+    async def _v1_bridge_proxy_address(
         self, conv_id: str, channel_id: str | None, author_address: str
     ) -> str | None:
-        """The agent address of a v1-bridged conversation, read from the v1
-        conversation's participants.
+        """The address the customer messaged on a v1-bridged conversation,
+        read from the v1 conversation's participants.
 
         The v1 bridge sends a conversation's first inbound message with no
         recipients. The customer's v1 participant still records the Twilio
-        number they texted, as `messaging_binding.proxy_address`. Returns
+        number they messaged, as `messaging_binding.proxy_address`. Returns
         `None` when the conversation isn't bridged or the number can't be
         read, leaving the caller's fallback in place.
         """
-        service_id = self.tac.conversations_v1_bridge_service_id
-        if not service_id or not channel_id or not channel_id.startswith("CH"):
-            return None
         channel = self.get_channel_name()
+        service_id = self.tac.conversations_v1_bridge_service_id
+        if (
+            channel not in _V1_BRIDGE_LOOKUP_CHANNELS
+            or not service_id
+            or not channel_id
+            or not channel_id.startswith("CH")
+        ):
+            return None
 
         v1_participants: list[V1ConversationParticipant]
         try:
@@ -1105,15 +1133,6 @@ class MessagingChannel(BaseChannel):
                 channel=channel,
             )
             return None
-        if not self.is_default_agent_address(proxy_address):
-            self.logger.warning(
-                "v1 bridge proxy address is not a configured agent address; falling back",
-                conversation_id=conv_id,
-                channel=channel,
-                proxy_address=mask_address(proxy_address),
-            )
-            return None
-
         self.logger.info(
             "Resolved agent address from the v1 bridge",
             conversation_id=conv_id,
