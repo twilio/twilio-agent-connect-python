@@ -118,8 +118,9 @@ class ConversationRelayProvider(VoiceProvider):
         return setup_msg.direction == "outbound-api"
 
     @staticmethod
-    def _caller_address(setup_msg: SetupMessage) -> str | None:
-        """Return the phone number of the remote caller/callee from the setup message."""
+    def _customer_address(setup_msg: SetupMessage) -> str | None:
+        """The customer's number for this call: the caller on inbound, the
+        dialed number on outbound (the complement of `_agent_address`)."""
         if ConversationRelayProvider._is_outbound(setup_msg):
             return setup_msg.to_number
         return setup_msg.from_number
@@ -127,7 +128,7 @@ class ConversationRelayProvider(VoiceProvider):
     @staticmethod
     def _agent_address(setup_msg: SetupMessage) -> str | None:
         """TAC's own number for this call: the dialed number on inbound, the
-        caller ID on outbound (the complement of `_caller_address`)."""
+        caller ID on outbound (the complement of `_customer_address`)."""
         if ConversationRelayProvider._is_outbound(setup_msg):
             return setup_msg.from_number
         return setup_msg.to_number
@@ -434,7 +435,7 @@ class ConversationRelayProvider(VoiceProvider):
             if customer_participant and customer_participant.addresses
             else None
         )
-        profile_lookup_address = customer_address or self._caller_address(setup_msg)
+        profile_lookup_address = customer_address or self._customer_address(setup_msg)
         profile_id = customer_participant.profile_id if customer_participant else None
 
         # Resolve the agent participant so ai_agent_info is populated on the
@@ -572,10 +573,10 @@ class ConversationRelayProvider(VoiceProvider):
                                 # Relay-only: conv_id == call_sid.
                                 session.call_sid = call_sid
 
-                                caller = self._caller_address(setup_msg)
-                                if caller:
+                                customer = self._customer_address(setup_msg)
+                                if customer:
                                     self.channel._conversations[conv_id].author_info = AuthorInfo(
-                                        address=caller,
+                                        address=customer,
                                     )
 
                                 if self.session_manager is not None:

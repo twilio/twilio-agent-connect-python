@@ -3023,7 +3023,7 @@ class TestCallDirection:
     `outbound-api`; every other direction is treated as inbound."""
 
     @pytest.mark.parametrize(
-        ("direction", "caller", "agent"),
+        ("direction", "customer", "agent"),
         [
             ("inbound", "+15555550100", "+15555550199"),
             (None, "+15555550100", "+15555550199"),
@@ -3031,13 +3031,13 @@ class TestCallDirection:
         ],
     )
     def test_addresses_follow_direction(
-        self, direction: str | None, caller: str, agent: str
+        self, direction: str | None, customer: str, agent: str
     ) -> None:
         setup = SetupMessage(
             from_number="+15555550100", to_number="+15555550199", direction=direction
         )
 
-        assert ConversationRelayProvider._caller_address(setup) == caller
+        assert ConversationRelayProvider._customer_address(setup) == customer
         assert ConversationRelayProvider._agent_address(setup) == agent
 
     @pytest.mark.asyncio
