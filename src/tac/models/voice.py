@@ -315,6 +315,14 @@ class VoiceTwiMLOptionsConversationRelay(VoiceTwiMLOptions):
         description="Conversation Service SID for ConversationRelay to automatically "
         "manage conversation creation and participants.",
     )
+    conversation_id: str | None = Field(
+        None,
+        description="Existing Conversation Orchestrator conversation ID. Routes the call "
+        "directly to that conversation, bypassing the configuration's grouping rules. "
+        "When set, conversation_configuration is omitted from the TwiML, since "
+        "ConversationRelay ignores the ID when both are present. An empty string "
+        "counts as unset.",
+    )
     websocket_url: str | None = Field(
         None,
         description="ConversationRelay WebSocket URL (the <ConversationRelay url=...> "
@@ -371,7 +379,8 @@ class VoiceTwiMLOptionsConversationRelay(VoiceTwiMLOptions):
     partial_prompts: bool | None = Field(
         None,
         description="Send unfinalized prompts and eager end-of-turn events "
-        "(last=False). Only applies with Deepgram + flux speech model.",
+        "(last=False). Only applies with Deepgram + flux speech model. TAC ignores "
+        "these partial prompts: only the complete prompt reaches `on_message_ready`.",
     )
     deepgram_smart_format: bool | None = Field(
         None,

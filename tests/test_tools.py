@@ -3,6 +3,7 @@
 import json
 from unittest.mock import AsyncMock, MagicMock
 
+import httpx
 import pytest
 
 from tac.context.knowledge import KnowledgeClient
@@ -530,6 +531,20 @@ class TestMemoryTools:
         assert "summaries" in result
         assert "communications" in result
         assert "meta" in result
+
+    @pytest.mark.asyncio
+    async def test_memory_tool_propagates_retrieval_errors(self):
+        """A failed Recall reaches the caller instead of reading as empty memory."""
+        mock_memory_client = MagicMock(spec=MemoryClient)
+        mock_memory_client.retrieve_memory = AsyncMock(side_effect=httpx.HTTPError("Recall failed"))
+        session = ConversationSession(
+            profile_id="prof_123", conversation_id="conv_123", channel="SMS"
+        )
+
+        memory_tool = create_memory_tool(mock_memory_client, session)
+
+        with pytest.raises(httpx.HTTPError, match="Recall failed"):
+            await memory_tool(query="test query")
 
     def test_memory_tool_uses_injected_config(self):
         """Test that memory tools use injected dependencies."""
