@@ -110,17 +110,27 @@ class ConversationRelayProvider(VoiceProvider):
         return self.channel.tac.is_orchestrator_enabled()
 
     @staticmethod
-    def _caller_address(setup_msg: SetupMessage) -> str | None:
-        """Return the phone number of the remote caller/callee from the setup message."""
-        if setup_msg.direction and setup_msg.direction.upper().startswith("OUTBOUND"):
+    def _is_outbound(setup_msg: SetupMessage) -> bool:
+        """Whether TAC placed this call.
+
+        TAC places outbound calls through the REST API, which Twilio reports as
+        `outbound-api`. Every other direction is treated as inbound.
+        """
+        return setup_msg.direction == "outbound-api"
+
+    @staticmethod
+    def _customer_address(setup_msg: SetupMessage) -> str | None:
+        """The customer's number for this call: the caller on inbound, the
+        dialed number on outbound (the complement of `_agent_address`)."""
+        if ConversationRelayProvider._is_outbound(setup_msg):
             return setup_msg.to_number
         return setup_msg.from_number
 
     @staticmethod
     def _agent_address(setup_msg: SetupMessage) -> str | None:
         """TAC's own number for this call: the dialed number on inbound, the
-        caller ID on outbound (the complement of `_caller_address`)."""
-        if setup_msg.direction and setup_msg.direction.upper().startswith("OUTBOUND"):
+        caller ID on outbound (the complement of `_customer_address`)."""
+        if ConversationRelayProvider._is_outbound(setup_msg):
             return setup_msg.from_number
         return setup_msg.to_number
 
@@ -349,7 +359,7 @@ class ConversationRelayProvider(VoiceProvider):
             # teardown already released the session, which is the usual case.
             await self.channel._release_session(payload.call_sid)
 
-    async def _initialize_conversation(
+    async def _initialize_orchestrated_conversation(
         self,
         call_sid: str,
         setup_msg: SetupMessage,
@@ -359,7 +369,9 @@ class ConversationRelayProvider(VoiceProvider):
         the customer participant, and initialize the local session."""
         conversation_orchestrator_client = self.channel.tac.conversation_orchestrator_client
         if conversation_orchestrator_client is None:
-            raise RuntimeError("_initialize_conversation called without Conversation Orchestrator")
+            raise RuntimeError(
+                "_initialize_orchestrated_conversation called without Conversation Orchestrator"
+            )
 
         conversations: list[Any] = []
         for attempt in range(_POLL_ATTEMPTS):
@@ -424,7 +436,7 @@ class ConversationRelayProvider(VoiceProvider):
             if customer_participant and customer_participant.addresses
             else None
         )
-        profile_lookup_address = customer_address or self._caller_address(setup_msg)
+        profile_lookup_address = customer_address or self._customer_address(setup_msg)
         profile_id = customer_participant.profile_id if customer_participant else None
 
         # Resolve the agent participant so ai_agent_info is populated on the
@@ -534,7 +546,9 @@ class ConversationRelayProvider(VoiceProvider):
                     init_task = asyncio.create_task(
                         self._register_conversation(pre_created_id, call_sid, setup_msg, websocket)
                         if isinstance(pre_created_id, str) and pre_created_id
-                        else self._initialize_conversation(call_sid, setup_msg, websocket)
+                        else self._initialize_orchestrated_conversation(
+                            call_sid, setup_msg, websocket
+                        )
                     )
 
                 # Process all subsequent messages
@@ -560,10 +574,10 @@ class ConversationRelayProvider(VoiceProvider):
                                 # Relay-only: conv_id == call_sid.
                                 session.call_sid = call_sid
 
-                                caller = self._caller_address(setup_msg)
-                                if caller:
+                                customer = self._customer_address(setup_msg)
+                                if customer:
                                     self.channel._conversations[conv_id].author_info = AuthorInfo(
-                                        address=caller,
+                                        address=customer,
                                     )
 
                                 if self.session_manager is not None:

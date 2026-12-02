@@ -128,7 +128,7 @@ class TestVoiceChannel:
 
     @pytest.mark.asyncio
     async def test_initialize_conversation_populates_ai_agent_info(self) -> None:
-        """_initialize_conversation resolves the agent participant by its address
+        """_initialize_orchestrated_conversation resolves the agent participant by its address
         (TAC's phone number) and accepts the AGENT type voice uses, setting
         ai_agent_info — matching the messaging channels' address-based match."""
         from tac.models.conversation import (
@@ -168,7 +168,7 @@ class TestVoiceChannel:
 
         setup_msg = SetupMessage(type="setup", callSid="CALL123", **{"from": "+15559998888"})
 
-        conv_id, _ = await channel._provider._initialize_conversation(
+        conv_id, _ = await channel._provider._initialize_orchestrated_conversation(
             "CALL123", setup_msg, MagicMock()
         )
 
@@ -222,7 +222,7 @@ class TestVoiceChannel:
 
         setup_msg = SetupMessage(type="setup", callSid="CALL456", **{"from": "+15559998888"})
 
-        conv_id, _ = await channel._provider._initialize_conversation(
+        conv_id, _ = await channel._provider._initialize_orchestrated_conversation(
             "CALL456", setup_msg, MagicMock()
         )
 
@@ -264,7 +264,7 @@ class TestVoiceChannel:
 
         setup_msg = SetupMessage(type="setup", callSid="CALL789", **{"from": "+15559998888"})
 
-        conv_id, _ = await channel._provider._initialize_conversation(
+        conv_id, _ = await channel._provider._initialize_orchestrated_conversation(
             "CALL789", setup_msg, MagicMock()
         )
 
@@ -312,7 +312,7 @@ class TestVoiceChannel:
             **{"from": "+15559998888", "to": "+15559990000", "direction": "inbound"},
         )
 
-        conv_id, _ = await channel._provider._initialize_conversation(
+        conv_id, _ = await channel._provider._initialize_orchestrated_conversation(
             "CALL_MULTI", setup_msg, MagicMock()
         )
 
@@ -360,7 +360,7 @@ class TestVoiceChannel:
             **{"from": "+15559998888", "to": "+19998887777", "direction": "inbound"},
         )
 
-        conv_id, _ = await channel._provider._initialize_conversation(
+        conv_id, _ = await channel._provider._initialize_orchestrated_conversation(
             "CALL_FALLBACK", setup_msg, MagicMock()
         )
 
@@ -2596,7 +2596,7 @@ class TestConversationInitializationFlow:
 
         If the call disconnects before any prompt arrives to claim the
         result, everything the lookup already registered (as a side effect of
-        `_initialize_conversation`) must still be cleaned up, not leaked.
+        `_initialize_orchestrated_conversation`) must still be cleaned up, not leaked.
         """
         from tac.channels.websocket_protocol import WebSocketDisconnectError
         from tac.models.conversation import ParticipantAddress, ParticipantResponse
@@ -3016,6 +3016,72 @@ class TestPartialPrompts:
 
         assert messages == ["I need help with my order", "Thanks"]
         assert_no_residual_state(channel, "CA_PARTIAL_WS")
+
+
+class TestCallDirection:
+    """TAC places outbound calls through the REST API, which Twilio reports as
+    `outbound-api`; every other direction is treated as inbound."""
+
+    @pytest.mark.parametrize(
+        ("direction", "customer", "agent"),
+        [
+            ("inbound", "+15555550100", "+15555550199"),
+            (None, "+15555550100", "+15555550199"),
+            ("outbound-api", "+15555550199", "+15555550100"),
+        ],
+    )
+    def test_addresses_follow_direction(
+        self, direction: str | None, customer: str, agent: str
+    ) -> None:
+        setup = SetupMessage(
+            from_number="+15555550100", to_number="+15555550199", direction=direction
+        )
+
+        assert ConversationRelayProvider._customer_address(setup) == customer
+        assert ConversationRelayProvider._agent_address(setup) == agent
+
+    @pytest.mark.asyncio
+    async def test_outbound_api_call_resolves_customer_and_agent(self) -> None:
+        """On an `outbound-api` call placed from a non-default number, with no
+        CUSTOMER participant in CO yet, the customer comes from `to` and the
+        agent from `from`, and no allowlist warning is logged."""
+        config = get_test_config()
+        config["phone_numbers"] = ["+15551234567", "+15559990000"]
+        tac = TAC(config)
+        channel = VoiceChannel(tac)
+
+        conversation = ConversationResponse(id="conv_out", accountId="ACtest123", status="ACTIVE")
+        agent = ParticipantResponse(
+            id="part_agent",
+            conversationId="conv_out",
+            accountId="ACtest123",
+            name="Agent",
+            type="AGENT",
+            addresses=[ParticipantAddress(channel="VOICE", address="+15559990000")],
+        )
+        co_client = MagicMock()
+        co_client.list_conversations = AsyncMock(return_value=[conversation])
+        co_client.list_participants = AsyncMock(return_value=[agent])
+        tac.conversation_orchestrator_client = co_client
+
+        setup_msg = SetupMessage(
+            type="setup",
+            callSid="CALL_OUT",
+            **{"from": "+15559990000", "to": "+15558887777", "direction": "outbound-api"},
+        )
+
+        with patch.object(channel._provider.logger, "warning") as warning:
+            conv_id, _ = await channel._provider._initialize_orchestrated_conversation(
+                "CALL_OUT", setup_msg, MagicMock()
+            )
+
+        session = channel._conversations[conv_id]
+        assert session.author_info is not None
+        assert session.author_info.address == "+15558887777"
+        assert session.ai_agent_info is not None
+        assert session.ai_agent_info.participant_id == "part_agent"
+        assert session.ai_agent_info.address == "+15559990000"
+        warning.assert_not_called()
 
 
 class TestVoicePublicDomainNormalization:

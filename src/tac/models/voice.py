@@ -45,7 +45,9 @@ class SetupMessage(BaseModel):
     to_number: str | None = Field(None, alias="to")
     forwarded_from: str | None = Field(None, alias="forwardedFrom")
     caller_name: str | None = Field(None, alias="callerName")
-    direction: str | None = Field(None, description="Call direction (inbound/outbound)")
+    direction: str | None = Field(
+        None, description="Call direction as reported by Twilio (e.g., inbound, outbound-api)"
+    )
     call_type: str | None = Field(None, alias="callType", description="Call type (e.g., PSTN)")
     call_status: str | None = Field(None, alias="callStatus", description="Call status")
     account_sid: str | None = Field(None, alias="accountSid")

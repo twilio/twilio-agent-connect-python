@@ -18,6 +18,7 @@ from tac.channels.sms import SMSChannel
 from tac.channels.voice import VoiceChannel
 from tac.models.session import ConversationSession
 from tac.models.voice import ConversationRelayCallbackPayload
+from tests.voice_invariants import assert_no_residual_state
 
 
 def relay_only_config() -> dict:
@@ -136,6 +137,49 @@ class TestRelayOnlyMode:
         assert callback_seen["user_message"] == "Hello there"
         assert callback_seen["session"].conversation_id == "CA_relay_abc"
         assert callback_seen["session"].profile_id is None
+
+    @pytest.mark.no_auto_mock
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("direction", "customer"),
+        [
+            ("inbound", "+15550001111"),
+            ("outbound-api", "+15550002222"),
+        ],
+    )
+    async def test_handle_websocket_customer_follows_direction(
+        self, direction: str, customer: str
+    ) -> None:
+        """The customer is the caller on inbound calls and the dialed number on
+        outbound ones, so `author_info` never carries TAC's own caller ID."""
+        tac = TAC(relay_only_config())
+        channel = VoiceChannel(tac)
+
+        mock_ws = AsyncMock()
+        mock_ws.receive_json.side_effect = [
+            {
+                "type": "setup",
+                "callSid": "CA_relay_direction",
+                "from": "+15550001111",
+                "to": "+15550002222",
+                "direction": direction,
+            },
+            {"type": "prompt", "voicePrompt": "Hello", "final": True},
+            Exception("stop-iteration"),
+        ]
+
+        authors: list[str | None] = []
+
+        def on_message(user_message, session, memory):
+            authors.append(session.author_info.address if session.author_info else None)
+            return None
+
+        tac.on_message_ready(on_message)
+
+        await channel.handle_websocket(mock_ws)
+
+        assert authors == [customer]
+        assert_no_residual_state(channel, "CA_relay_direction")
 
     @pytest.mark.no_auto_mock
     @pytest.mark.asyncio
