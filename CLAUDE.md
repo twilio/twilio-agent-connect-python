@@ -143,7 +143,7 @@ CI (`.github/workflows/ci.yml`) runs lockfile hygiene, ruff, mypy, tests on Pyth
 ## Releases, Skills and PRs
 
 - `/create-release-pr` (`.claude/skills/create-release-pr/`) bumps the version in `pyproject.toml`, refreshes `uv.lock` and opens a release PR. `.github/workflows/deploy.yml` publishes to PyPI when a GitHub release is published, after checking the `vX.Y.Z` tag matches `pyproject.toml`.
-- `/e2e` (`.claude/skills/e2e/`) runs `make e2e` locally: an env file check (`check_env.py`), the run and a report in chat. The agent replying twice in e2e is expected (`e2e/README.md`, "Known behavior").
+- `/e2e` (`.claude/skills/e2e/`) runs the live e2e suite locally and reports in chat.
 - `/sync-to-ts-sdk` (`.claude/skills/sync-to-ts-sdk/`) ports a merged change to twilio-agent-connect-typescript. Behavior changes should land in both SDKs.
 - When creating PRs, read and fill in `.github/PULL_REQUEST_TEMPLATE.md`.
 
