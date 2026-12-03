@@ -6,6 +6,8 @@ from typing import Literal, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from tac.core.logging import log_level_from_env, normalize_log_level
+
 CallEventKind = Literal["status", "amd", "recording"]
 """The three Twilio call callbacks TAC serves, one route per kind."""
 
@@ -311,7 +313,10 @@ class TACConfig(BaseModel):
     log_level: str = Field(
         default="INFO",
         description=(
-            "Logging level (DEBUG, INFO, WARNING, ERROR, CRITICAL). TAC writes to the "
+            "Logging level: `DEBUG`, `INFO`, `WARNING`, `ERROR` or `CRITICAL`, "
+            "case-insensitive, with `WARN` and `FATAL` as aliases. The value is "
+            "normalized to the canonical name, and any other value (`NOTSET` "
+            "included) fails validation. TAC writes to the "
             "`tac` logger, on stdout, with phone numbers and emails masked.\n\n"
             "- `ERROR`: failed API calls and handlers. A failed API call logs its "
             "method, path (with the conversation or profile ID), status code and "
@@ -407,6 +412,11 @@ class TACConfig(BaseModel):
         if not domain:
             return None
         return f"https://{domain}{self.call_event_path(kind)}"
+
+    @field_validator("log_level")
+    @classmethod
+    def _normalize_log_level(cls, v: str) -> str:
+        return normalize_log_level(v)
 
     @field_validator("voice_public_domain", "instance_public_domain", mode="before")
     @classmethod
@@ -528,8 +538,10 @@ class TACConfig(BaseModel):
         - `TWILIO_WHATSAPP_NUMBER` and/or `TWILIO_WHATSAPP_NUMBERS`:
           WhatsApp-enabled phone number(s) (format: `whatsapp:+1234567890`)
         - `TWILIO_KNOWLEDGE_BASE_ID`: Knowledge Base ID for RAG search functionality
-        - `TWILIO_LOG_LEVEL`: Logging level (DEBUG, INFO, WARNING, ERROR, CRITICAL).
-          Default: INFO
+        - `TWILIO_LOG_LEVEL`: Logging level (DEBUG, INFO, WARNING, ERROR, CRITICAL;
+          case-insensitive, with WARN and FATAL as aliases). Default: INFO, also
+          used when it is empty. An unrecognized value falls back to INFO and
+          emits one `InvalidLogLevelWarning` (a `UserWarning`) naming the value.
         - `TWILIO_REGION`: Twilio region for data residency (e.g., 'au1', 'ie1')
         - `TWILIO_STUDIO_HANDOFF_FLOW_SID`: Studio Flow SID (FWxxx...) for handoff tool
         - `TWILIO_VOICE_PUBLIC_DOMAIN`: Public domain for voice routes (required for voice)
@@ -589,7 +601,7 @@ class TACConfig(BaseModel):
             whatsapp_number=os.environ.get("TWILIO_WHATSAPP_NUMBER"),
             whatsapp_numbers=_split_csv_env("TWILIO_WHATSAPP_NUMBERS"),
             knowledge_base_id=os.environ.get("TWILIO_KNOWLEDGE_BASE_ID"),
-            log_level=os.environ.get("TWILIO_LOG_LEVEL", "INFO"),
+            log_level=log_level_from_env(os.environ.get("TWILIO_LOG_LEVEL")),
             region=os.environ.get("TWILIO_REGION"),
             studio_handoff_flow_sid=os.environ.get("TWILIO_STUDIO_HANDOFF_FLOW_SID"),
             voice_public_domain=os.environ.get("TWILIO_VOICE_PUBLIC_DOMAIN"),
