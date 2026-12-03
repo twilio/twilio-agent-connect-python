@@ -150,8 +150,8 @@ class MemoryCommunication(BaseModel):
         description="Channel-specific ID (optional)",
         json_schema_extra={"example": "SM00000000000000000000000000000000"},
     )
-    created_at: str = Field(
-        ...,
+    created_at: str | None = Field(
+        default=None,
         alias="createdAt",
         description="When communication was created",
         json_schema_extra={"example": "2025-01-15T10:15:30Z"},

@@ -137,6 +137,31 @@ class TestRecallParsingResilience:
         ]
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("timestamps", [{}, {"createdAt": None, "updatedAt": None}])
+    async def test_communication_without_timestamps_is_kept(self, timestamps: dict) -> None:
+        comm = {
+            k: v
+            for k, v in _valid_communication("conv_communication_1").items()
+            if k != "createdAt"
+        }
+        comm["author"] = {**comm["author"], "type": "UNKNOWN"}
+        comm["recipients"] = [{**comm["author"], "id": "conv_participant_2", "type": None}]
+        payload = {
+            "observations": [_valid_observation("mem_observation_1")],
+            "summaries": [_valid_summary("mem_summary_1")],
+            "communications": [{**comm, **timestamps}],
+        }
+
+        result = await _call_retrieve(payload)
+
+        assert [c.id for c in result.communications] == ["conv_communication_1"]
+        assert result.communications[0].created_at is None
+        assert result.communications[0].author.type == "UNKNOWN"
+        assert result.communications[0].recipients[0].type is None
+        assert [o.id for o in result.observations] == ["mem_observation_1"]
+        assert [s.id for s in result.summaries] == ["mem_summary_1"]
+
+    @pytest.mark.asyncio
     async def test_invalid_meta_falls_back_to_defaults(self) -> None:
         payload = {
             "observations": [_valid_observation("mem_observation_1")],
