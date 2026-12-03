@@ -57,7 +57,7 @@ plugins:
             signature_crossrefs: true
             merge_init_into_class: true
             filters:
-              ["!^_", "!^trigger_message_ready$", "!^trigger_interrupt$", "!^trigger_conversation_ended$", "!^register_partner_connector$", "!^is_orchestrator_enabled$"]
+              ["!^_", "!^trigger_message_ready$", "!^trigger_interrupt$", "!^trigger_conversation_ended$", "!^register_partner_connector$", "!^is_orchestrator_enabled$", "!^conversations_v1_bridge_service_id$", "!^list_v1_conversation_participants$"]
 
 markdown_extensions:
   - admonition
