@@ -18,7 +18,9 @@ start, stop or check it.
 The agent replying twice to each message is expected (see "Known behavior" in the
 README); tests match on the first reply.
 
-`$ARGUMENTS`, if given, selects tests: pass it as `E2E_ARGS="-k <expression>"`.
+`$ARGUMENTS`, if given, selects tests: pass it as `E2E_ARGS="-k '<expression>'"`. Keep the
+inner quotes: Make expands `E2E_ARGS` unquoted, so without them a multi-word expression
+such as `overview and not voice` reaches pytest split into separate arguments.
 
 ## 1. Check the env files
 
@@ -43,7 +45,7 @@ it used other values, ask the user whether their shell sets any `TWILIO_*` varia
 ## 2. Run
 
 ```bash
-make e2e E2E_ARGS="-k <expression>"   # or plain `make e2e` with no arguments
+make e2e E2E_ARGS="-k '<expression>'"   # or plain `make e2e` with no arguments
 ```
 
 It takes about 10 seconds. Use a 10 minute timeout. Note the start time.

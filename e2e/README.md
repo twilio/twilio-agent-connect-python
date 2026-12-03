@@ -49,7 +49,9 @@ Claude:
 make e2e
 ```
 
-Pass extra pytest arguments with `E2E_ARGS`, for example `E2E_ARGS="-k overview"`.
+Pass extra pytest arguments with `E2E_ARGS`, for example `E2E_ARGS="-k overview"`. Quote a
+multi-word expression inside it (`E2E_ARGS="-k 'overview and not voice'"`): Make expands
+`E2E_ARGS` unquoted.
 
 ## Layout
 

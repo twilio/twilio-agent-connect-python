@@ -43,7 +43,8 @@ def run_example() -> Iterator[Callable[[str], ExampleServer]]:
     started: list[ExampleServer] = []
 
     def start(example: str) -> ExampleServer:
-        server = ExampleServer(example, int(os.environ.get("TWILIO_SERVER_PORT", "8000")))
+        # Empty or unset falls back to 8000, as in TACServerConfig.from_env().
+        server = ExampleServer(example, int(os.environ.get("TWILIO_SERVER_PORT") or "8000"))
         started.append(server)
         try:
             server.start()

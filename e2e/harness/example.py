@@ -17,8 +17,12 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
 def _listening(port: int) -> bool:
-    with socket.socket() as s:
-        return s.connect_ex(("127.0.0.1", port)) == 0
+    # "localhost" tries both ::1 and 127.0.0.1, so an IPv6-only server is found too.
+    try:
+        with socket.create_connection(("localhost", port), timeout=1):
+            return True
+    except OSError:
+        return False
 
 
 class ExampleServer:
