@@ -33,7 +33,7 @@ uv run pytest tests/test_tac.py                      # Single test file
 uv run pytest tests/test_tac.py::test_function_name  # Single test
 ```
 
-Lint and format run ruff over the whole repo; mypy covers `src/tac`, `getting_started` and `e2e`; pytest covers `tests/`. `make e2e` runs `e2e/` separately: it runs examples unchanged with their own `getting_started/examples/.env`, sends real SMS from `E2E_CUSTOMER_NUMBER` (the one variable in `e2e/.env`, template `e2e/.env.example`) to the agent number and needs ngrok or a similar tunnel, started by the developer, from the domain the Conversation Orchestrator configuration's webhook points at to the local server.
+Lint and format run ruff over the whole repo; mypy covers `src/tac`, `getting_started` and `e2e`; pytest covers `tests/` (`make e2e` runs `e2e/` separately).
 
 ## Package Structure
 
