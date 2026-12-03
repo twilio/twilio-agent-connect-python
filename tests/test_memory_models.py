@@ -1,6 +1,20 @@
 """Tests for Memory API models."""
 
-from tac.models.memory import MemoryParticipant, ProfileLookupResponse
+from typing import Any
+
+import pytest
+from pydantic import BaseModel, ValidationError
+
+from tac.models.memory import (
+    MemoryCommunication,
+    MemoryCommunicationContent,
+    MemoryParticipant,
+    MemoryRetrievalMeta,
+    ObservationInfo,
+    ProfileLookupResponse,
+    ProfileResponse,
+    SummaryInfo,
+)
 
 
 class TestMemoryModels:
@@ -160,3 +174,69 @@ class TestProfileLookupResponse:
             }
         )
         assert response.profiles == ["mem_profile_00000000000000000000000000"]
+
+
+class TestExplicitNullRejected:
+    """The spec marks none of these optional response fields nullable: the API omits them
+    instead. An absent field defaults to `None`; an explicit `null` is rejected, the same as
+    the TypeScript SDK."""
+
+    _PARTICIPANT = {
+        "id": "conv_participant_00000000000000000000000123",
+        "name": "John Doe",
+        "address": "+12025551234",
+        "channel": "SMS",
+    }
+    _COMMUNICATION = {
+        "id": "conv_communication_00000000000000000000000123",
+        "author": _PARTICIPANT,
+        "content": {"text": "hi"},
+        "recipients": [],
+    }
+    _OBSERVATION = {
+        "content": "Prefers email",
+        "occurredAt": "2025-01-15T10:15:30Z",
+        "source": "conversational-intelligence",
+        "id": "mem_observation_00000000000000000000000123",
+        "createdAt": "2025-01-15T10:15:30Z",
+        "updatedAt": "2025-01-15T10:15:30Z",
+    }
+    _SUMMARY = {
+        "content": "Asked about billing",
+        "occurredAt": "2025-01-15T10:15:30Z",
+        "conversationId": "conv_conversation_00000000000000000000000123",
+        "id": "mem_summary_00000000000000000000000123",
+        "createdAt": "2025-01-15T10:15:30Z",
+        "updatedAt": "2025-01-15T10:15:30Z",
+    }
+
+    @pytest.mark.parametrize(
+        ("model", "base", "field"),
+        [
+            (MemoryParticipant, _PARTICIPANT, "type"),
+            (MemoryParticipant, _PARTICIPANT, "profileId"),
+            (MemoryParticipant, _PARTICIPANT, "deliveryStatus"),
+            (MemoryCommunicationContent, {}, "text"),
+            (MemoryCommunication, _COMMUNICATION, "channelId"),
+            (MemoryCommunication, _COMMUNICATION, "createdAt"),
+            (MemoryCommunication, _COMMUNICATION, "updatedAt"),
+            (ObservationInfo, _OBSERVATION, "conversationIds"),
+            (ObservationInfo, _OBSERVATION, "score"),
+            (SummaryInfo, _SUMMARY, "source"),
+            (SummaryInfo, _SUMMARY, "score"),
+            (MemoryRetrievalMeta, {}, "queryTime"),
+            (ProfileResponse, {}, "id"),
+            (ProfileResponse, {}, "createdAt"),
+            (ProfileResponse, {}, "traits"),
+            (ProfileLookupResponse, {}, "normalizedValue"),
+        ],
+    )
+    def test_absent_is_none_but_null_is_rejected(
+        self, model: type[BaseModel], base: dict[str, Any], field: str
+    ) -> None:
+        parsed = model.model_validate(base)
+        attr = next(n for n, f in model.model_fields.items() if (f.alias or n) == field)
+        assert getattr(parsed, attr) is None
+
+        with pytest.raises(ValidationError, match="must not be null"):
+            model.model_validate({**base, field: None})

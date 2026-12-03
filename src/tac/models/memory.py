@@ -1,7 +1,14 @@
 import re
 from typing import Annotated, Any, Literal
 
-from pydantic import AfterValidator, BaseModel, Field, StringConstraints, field_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    BeforeValidator,
+    Field,
+    StringConstraints,
+    field_validator,
+)
 
 # Memory retrieval mode for channels
 MemoryMode = Literal["always", "never", "once"]
@@ -44,6 +51,17 @@ def _check_date_time(value: str) -> str:
 
 DateTime = Annotated[str, AfterValidator(_check_date_time)]
 """RFC 3339 date-time string with a `Z` or `±HH:MM` offset."""
+
+
+def _reject_null(value: Any) -> Any:
+    if value is None:
+        raise ValueError("must not be null; the API omits the field instead")
+    return value
+
+
+_NotNull = BeforeValidator(_reject_null)
+"""Optional response field that the spec doesn't mark nullable: it may be absent
+(and then defaults to `None`), but an explicit `null` is rejected."""
 
 TraitGroups = Annotated[
     dict[str, Annotated[dict[str, Any], Field(max_length=99)]], Field(max_length=50)
@@ -138,19 +156,21 @@ class MemoryParticipant(BaseModel):
     channel: Literal["VOICE", "SMS", "RCS", "EMAIL", "WHATSAPP", "CHAT", "API", "SYSTEM"] = Field(
         ..., description="The channel on which the message originated"
     )
-    type: Literal["HUMAN_AGENT", "CUSTOMER", "AI_AGENT", "AGENT", "UNKNOWN"] | None = Field(
+    type: Annotated[
+        Literal["HUMAN_AGENT", "CUSTOMER", "AI_AGENT", "AGENT", "UNKNOWN"] | None, _NotNull
+    ] = Field(
         default=None,
         description="Type of Participant in the Conversation",
     )
-    profile_id: ProfileId | None = Field(
+    profile_id: Annotated[ProfileId | None, _NotNull] = Field(
         default=None,
         alias="profileId",
         description="The canonical profile ID",
         json_schema_extra={"example": "mem_profile_00000000000000000000000000"},
     )
-    delivery_status: (
-        Literal["INITIATED", "IN_PROGRESS", "DELIVERED", "COMPLETED", "FAILED"] | None
-    ) = Field(
+    delivery_status: Annotated[
+        Literal["INITIATED", "IN_PROGRESS", "DELIVERED", "COMPLETED", "FAILED"] | None, _NotNull
+    ] = Field(
         default=None,
         alias="deliveryStatus",
         description="Delivery status of the Communication to this recipient (only for recipients)",
@@ -162,7 +182,7 @@ class MemoryParticipant(BaseModel):
 class MemoryCommunicationContent(BaseModel):
     """Content of a Memory communication."""
 
-    text: str | None = Field(
+    text: Annotated[str | None, _NotNull] = Field(
         default=None,
         max_length=8388608,
         description="Primary text content (optional)",
@@ -185,20 +205,20 @@ class MemoryCommunication(BaseModel):
     recipients: list[MemoryParticipant] = Field(
         ..., max_length=100, description="Communication recipients"
     )
-    channel_id: str | None = Field(
+    channel_id: Annotated[str | None, _NotNull] = Field(
         default=None,
         alias="channelId",
         max_length=256,
         description="Channel-specific ID (optional)",
         json_schema_extra={"example": "SM00000000000000000000000000000000"},
     )
-    created_at: DateTime | None = Field(
+    created_at: Annotated[DateTime | None, _NotNull] = Field(
         default=None,
         alias="createdAt",
         description="When communication was created",
         json_schema_extra={"example": "2025-01-15T10:15:30Z"},
     )
-    updated_at: DateTime | None = Field(
+    updated_at: Annotated[DateTime | None, _NotNull] = Field(
         default=None,
         alias="updatedAt",
         description="When communication was last updated",
@@ -261,7 +281,7 @@ class ObservationInfo(BaseModel):
         description="Source system that generated this observation",
         json_schema_extra={"example": "conversational-intelligence"},
     )
-    conversation_ids: list[ConversationId] | None = Field(
+    conversation_ids: Annotated[list[ConversationId] | None, _NotNull] = Field(
         default=None,
         alias="conversationIds",
         max_length=10,
@@ -285,7 +305,7 @@ class ObservationInfo(BaseModel):
         description="Timestamp when the observation was last updated",
         json_schema_extra={"example": "2025-01-15T10:30:45Z"},
     )
-    score: float | None = Field(
+    score: Annotated[float | None, _NotNull] = Field(
         default=None,
         ge=0.0,
         le=1.0,
@@ -299,7 +319,7 @@ class ObservationInfo(BaseModel):
 class SummaryInfo(BaseModel):
     """A summary memory derived from observations at the end of conversations."""
 
-    source: str | None = Field(
+    source: Annotated[str | None, _NotNull] = Field(
         default=None,
         max_length=100,
         pattern=_SOURCE_PATTERN,
@@ -344,7 +364,7 @@ class SummaryInfo(BaseModel):
         description="Timestamp when the summary was last updated",
         json_schema_extra={"example": "2025-01-15T10:30:45Z"},
     )
-    score: float | None = Field(
+    score: Annotated[float | None, _NotNull] = Field(
         default=None,
         ge=0.0,
         le=1.0,
@@ -358,7 +378,7 @@ class SummaryInfo(BaseModel):
 class MemoryRetrievalMeta(BaseModel):
     """Metadata about the memory retrieval operation."""
 
-    query_time: int | None = Field(
+    query_time: Annotated[int | None, _NotNull] = Field(
         default=None,
         alias="queryTime",
         ge=0,
@@ -396,18 +416,18 @@ class MemoryRetrievalResponse(BaseModel):
 class ProfileResponse(BaseModel):
     """Response from the profile retrieval API."""
 
-    id: ProfileId | None = Field(
+    id: Annotated[ProfileId | None, _NotNull] = Field(
         default=None,
         description="Unique identifier for the profile",
         json_schema_extra={"example": "mem_profile_00000000000000000000000000"},
     )
-    created_at: DateTime | None = Field(
+    created_at: Annotated[DateTime | None, _NotNull] = Field(
         default=None,
         alias="createdAt",
         description="Timestamp when the profile was created",
         json_schema_extra={"example": "2025-01-15T10:30:45Z"},
     )
-    traits: TraitGroups | None = Field(
+    traits: Annotated[TraitGroups | None, _NotNull] = Field(
         default=None,
         description="Profile traits organized by trait groups",
         json_schema_extra={
@@ -454,7 +474,7 @@ class ProfileLookupRequest(BaseModel):
 class ProfileLookupResponse(BaseModel):
     """Response from the profile lookup API."""
 
-    normalized_value: str | None = Field(
+    normalized_value: Annotated[str | None, _NotNull] = Field(
         default=None,
         alias="normalizedValue",
         max_length=255,
