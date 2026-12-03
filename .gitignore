@@ -8,6 +8,7 @@
 .claude/skills/*
 !.claude/skills/sync-to-ts-sdk/
 !.claude/skills/create-release-pr/
+!.claude/skills/e2e/
 
 # Python
 __pycache__/

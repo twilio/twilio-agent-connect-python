@@ -21,6 +21,7 @@ make format            # Format with ruff
 make lint              # Lint check only (ruff check + ruff format --check)
 make type-check        # mypy (disallow_untyped_defs, pydantic plugin)
 make test              # Run pytest with coverage
+make e2e               # Live end-to-end suite against real Twilio (e2e/README.md)
 make check             # All checks (lint + type-check + test)
 make build             # Build the wheel and sdist (uv build)
 make setup             # Start the Twilio setup wizard on port 8080
@@ -32,7 +33,7 @@ uv run pytest tests/test_tac.py                      # Single test file
 uv run pytest tests/test_tac.py::test_function_name  # Single test
 ```
 
-Lint and format run ruff over the whole repo; mypy covers `src/tac` and `getting_started`; pytest covers `tests/`.
+Lint and format run ruff over the whole repo; mypy covers `src/tac`, `getting_started` and `e2e`; pytest covers `tests/`. `make e2e` runs `e2e/` separately: it runs examples unchanged with their own `getting_started/examples/.env`, sends real SMS from `E2E_CUSTOMER_NUMBER` (the one variable in `e2e/.env`, template `e2e/.env.example`) to the agent number and needs ngrok or a similar tunnel, started by the developer, from the domain the Conversation Orchestrator configuration's webhook points at to the local server.
 
 ## Package Structure
 
@@ -54,6 +55,7 @@ src/tac/
 └── utils/               # Conversation metadata, expiring dict, PII redaction, timestamps
 
 tests/                   # Flat pytest suite, organised by feature (channels, scaling, relay-only mode, ...)
+e2e/                     # Live end-to-end suite: runs getting_started examples against real SMS via a tunnel (not in CI)
 getting_started/         # Runnable examples (examples/features, examples/partners) and the twilio_setup wizard
 docs/                    # MkDocs sources for the published API reference
 ```
@@ -141,6 +143,7 @@ CI (`.github/workflows/ci.yml`) runs lockfile hygiene, ruff, mypy, tests on Pyth
 ## Releases, Skills and PRs
 
 - `/create-release-pr` (`.claude/skills/create-release-pr/`) bumps the version in `pyproject.toml`, refreshes `uv.lock` and opens a release PR. `.github/workflows/deploy.yml` publishes to PyPI when a GitHub release is published, after checking the `vX.Y.Z` tag matches `pyproject.toml`.
+- `/e2e` (`.claude/skills/e2e/`) runs `make e2e` locally: an env file check (`check_env.py`), the run and a report in chat. The agent replying twice in e2e is expected (`e2e/README.md`, "Known behavior").
 - `/sync-to-ts-sdk` (`.claude/skills/sync-to-ts-sdk/`) ports a merged change to twilio-agent-connect-typescript. Behavior changes should land in both SDKs.
 - When creating PRs, read and fill in `.github/PULL_REQUEST_TEMPLATE.md`.
 
