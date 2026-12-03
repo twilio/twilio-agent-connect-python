@@ -19,6 +19,7 @@ from typing import (
 )
 
 from pydantic import TypeAdapter
+from pydantic_core import to_jsonable_python
 
 if TYPE_CHECKING:
     # Typing-only soft dep: `openai-agents` is optional at runtime. The ignore
@@ -317,7 +318,7 @@ class TACTool:
         async def on_invoke(_ctx: object, args_json: str) -> str:
             args = json.loads(args_json) if args_json else {}
             result = await self(**args)
-            return json.dumps(result)
+            return encode_tool_result(result)
 
         return FunctionTool(
             name=self.name,
@@ -332,6 +333,25 @@ class TACTool:
     def to_json(self) -> str:
         """Convert tool to JSON string (OpenAI format by default)."""
         return json.dumps(self.to_openai_format(), indent=2)
+
+
+def encode_tool_result(result: object) -> str:
+    """Encode a tool's return value as the JSON string sent back to the model.
+
+    Tools can return pydantic models (the knowledge tool returns
+    `list[KnowledgeChunkResult]`), which `json.dumps` alone rejects. Models are
+    dumped with their API field names and without unset (`None`) fields, as the memory
+    tool's `model_dump(by_alias=True, exclude_none=True)` does; plain values, including
+    `None` in a dict, are encoded unchanged.
+
+    Internal: shared by the tool adapters and the Media Streams providers; not
+    exported from `tac.tools`.
+
+    Raises:
+        TypeError: If the result has a value JSON can't represent.
+        ValueError: Likewise (`pydantic_core.PydanticSerializationError`).
+    """
+    return json.dumps(to_jsonable_python(result, by_alias=True, exclude_none=True))
 
 
 def _is_injected_arg_type(param_type: object) -> bool:

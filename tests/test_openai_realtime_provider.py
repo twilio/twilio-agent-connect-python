@@ -16,6 +16,7 @@ from tac.channels.voice.media_streams.openai_realtime.provider import (
     TWILIO_AUDIO_FORMAT_FOR_REALTIME,
 )
 from tac.channels.voice.media_streams.shared.openai_provider import SESSION_CONFIG_TOKEN_PARAM
+from tac.models.knowledge import KnowledgeChunkResult
 from tac.models.outbound import (
     InitiateVoiceConversationOptions,
     InitiateVoiceConversationOptionsOpenAIRealtime,
@@ -400,6 +401,42 @@ class TestToolCalls:
         result = await provider._run_tool_call("CA8", "add", json.dumps({"a": 2, "b": 3}))
 
         assert result == 5
+
+    @pytest.mark.asyncio
+    async def test_pydantic_output_is_sent_as_json(self) -> None:
+        """A tool returning pydantic models (as the knowledge tool does) must send them
+        to the model as JSON with API field names, not fail as non-serializable."""
+
+        @function_tool()
+        def search() -> list[KnowledgeChunkResult]:
+            """Return knowledge chunks."""
+            return [
+                KnowledgeChunkResult(
+                    content="Returns are accepted within 30 days.",
+                    knowledge_id="know_knowledge_00000000000000000000000000",
+                    created_at="2024-01-15T10:30:00Z",
+                )
+            ]
+
+        channel = make_channel(tools=[search])
+        provider = channel._provider
+
+        model_ws = FakeModelWebSocket()
+        provider._calls["CA20"] = _CallState(model_ws=model_ws)
+
+        await provider._handle_function_call(
+            "CA20", {"call_id": "call_1", "name": "search", "arguments": "{}"}
+        )
+
+        outputs = [m for m in model_ws.sent if m["type"] == "conversation.item.create"]
+        assert len(outputs) == 1
+        assert json.loads(outputs[0]["item"]["output"]) == [
+            {
+                "content": "Returns are accepted within 30 days.",
+                "knowledgeId": "know_knowledge_00000000000000000000000000",
+                "createdAt": "2024-01-15T10:30:00Z",
+            }
+        ]
 
     @pytest.mark.asyncio
     async def test_non_serializable_output_still_sends_function_call_output(self) -> None:
