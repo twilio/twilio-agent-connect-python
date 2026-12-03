@@ -1,4 +1,4 @@
-.PHONY: help install test lint format type-check pre-commit clean build server quickstart sync dev-setup ci check install-pre-commit docs docs-serve docs-versions
+.PHONY: help install test e2e lint format type-check pre-commit clean build server quickstart sync dev-setup ci check install-pre-commit docs docs-serve docs-versions
 
 # Include local overrides if present (not tracked in git)
 -include Makefile.local
@@ -17,6 +17,9 @@ install: ## Install the package in the current environment
 test: ## Run tests with coverage
 	uv run pytest
 
+e2e: ## Run the live end-to-end suite against real Twilio (see e2e/README.md)
+	uv run pytest e2e -o addopts="" -ra -v --strict-markers --durations=0 $(E2E_ARGS)
+
 lint: ## Run linting with ruff
 	uv run ruff check . && uv run ruff format --check .
 
@@ -25,7 +28,7 @@ format: ## Format code with ruff
 	uv run ruff check --fix .
 
 type-check: ## Run type checking with mypy
-	MYPYPATH=src uv run mypy src/tac getting_started
+	MYPYPATH=src uv run mypy src/tac getting_started e2e
 
 pre-commit: ## Run pre-commit hooks on all files
 	uv run pre-commit run --all-files

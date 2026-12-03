@@ -99,7 +99,7 @@ jobs:
       - name: Run mypy
         run: |
           . .venv/bin/activate
-          echo "Type checking directories: src/tac getting_started"
+          echo "Type checking directories: src/tac getting_started e2e"
           echo ""
           echo "Python files in src/tac:"
           find src/tac -name "*.py" -type f | wc -l
@@ -107,7 +107,10 @@ jobs:
           echo "Python files in getting_started:"
           find getting_started -name "*.py" -type f | wc -l
           echo ""
-          MYPYPATH=src uv run mypy src/tac getting_started
+          echo "Python files in e2e:"
+          find e2e -name "*.py" -type f | wc -l
+          echo ""
+          MYPYPATH=src uv run mypy src/tac getting_started e2e
 
   test:
     name: Test - Python ${{ matrix.python-version }}
