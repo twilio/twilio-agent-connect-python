@@ -10,7 +10,7 @@
       
       
       
-        <link rel="canonical" href="https://twilio.github.io/twilio-agent-connect-python/2.6.0/api/context/">
+        <link rel="canonical" href="https://twilio.github.io/twilio-agent-connect-python/2.7.0/api/context/">
       
       
         <link rel="prev" href="../media_streams/">
@@ -1693,22 +1693,40 @@ the product overview.</p>
             </td>
             <td>
               <div class="doc-md-description">
-                <p>Returns empty MemoryRetrievalResponse() if API request fails or response cannot be</p>
+                <p>Individual invalid items are dropped (and logged); the valid ones are kept.</p>
+              </div>
+            </td>
+          </tr>
+      </tbody>
+    </table>
+
+
+<p><span class="doc-section-title">Raises:</span></p>
+    <table>
+      <thead>
+        <tr>
+          <th>Type</th>
+          <th>Description</th>
+        </tr>
+      </thead>
+      <tbody>
+          <tr class="doc-section-item">
+            <td>
+                  <code><span title="httpx.HTTPError">HTTPError</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>If the Recall request fails.</p>
               </div>
             </td>
           </tr>
           <tr class="doc-section-item">
             <td>
-                  <code><a class="autorefs autorefs-internal" title="MemoryRetrievalResponse
-
-
-  
-      pydantic-model
-   (tac.models.memory.MemoryRetrievalResponse)" href="../models/#tac.models.MemoryRetrievalResponse">MemoryRetrievalResponse</a></code>
+                  <code><span title="ValueError">ValueError</span></code>
             </td>
             <td>
               <div class="doc-md-description">
-                <p>parsed.</p>
+                <p>If the response is not valid JSON or not a JSON object.</p>
               </div>
             </td>
           </tr>

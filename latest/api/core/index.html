@@ -10,7 +10,7 @@
       
       
       
-        <link rel="canonical" href="https://twilio.github.io/twilio-agent-connect-python/2.6.0/api/core/">
+        <link rel="canonical" href="https://twilio.github.io/twilio-agent-connect-python/2.7.0/api/core/">
       
       
         <link rel="prev" href="../..">
@@ -743,6 +743,17 @@
 </li>
         
           <li class="md-nav__item">
+  <a href="#tac.core.TAC.fetch_profile" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        fetch_profile
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
   <a href="#tac.core.TAC.process_cintel_event" class="md-nav__link">
     <span class="md-ellipsis">
       
@@ -1399,6 +1410,17 @@
     <span class="md-ellipsis">
       
         retrieve_memory
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#tac.core.TAC.fetch_profile" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        fetch_profile
       
     </span>
   </a>
@@ -2177,7 +2199,14 @@
 
     <div class="doc doc-contents ">
 
-        <p>Logging level (DEBUG, INFO, WARNING, ERROR, CRITICAL)</p>
+        <p>Logging level (DEBUG, INFO, WARNING, ERROR, CRITICAL). TAC writes to the <code>tac</code> logger, on stdout, with phone numbers and emails masked.</p>
+<ul>
+<li><code>ERROR</code>: failed API calls and handlers. A failed API call logs its method, path (with the conversation or profile ID), status code and Twilio error code.</li>
+<li><code>WARNING</code>: recoverable problems, such as a dropped webhook or an invalid item in a Conversation Memory response.</li>
+<li><code>INFO</code>: lifecycle events, such as calls placed and conversations reused, with their IDs.</li>
+<li><code>DEBUG</code>: control flow, such as the name of each tool the model calls.</li>
+</ul>
+<p>No level logs request or response bodies, message text, transcripts, memory queries, profile traits, or tool arguments and results. An exception raised by your own code, such as a tool or a callback, is logged at <code>ERROR</code> with its message and traceback, so keep user content out of the exceptions it raises.</p>
 
     </div>
 
@@ -2641,6 +2670,8 @@ requires its own pair at construction (Voice and SMS need
 1. Memory API (when conversation_memory_client is configured).
 2. Conversation Orchestrator list_communications fallback (when CO is configured).
 3. Empty TACMemoryResponse (relay-only mode).</p>
+<p>Also fetches the profile's traits into <code>profile</code>, in parallel with the recall,
+unless <code>memory_config.fetch_profile_traits</code> is False.</p>
 
 
 <p><span class="doc-section-title">Parameters:</span></p>
@@ -2731,7 +2762,123 @@ to justify that cost (e.g. "once" mode's cache-priming fetch).</p>
             </td>
             <td>
               <div class="doc-md-description">
-                <p>Memory response containing conversation history and profile data.</p>
+                <p>Memory response containing observations, summaries and communications.</p>
+              </div>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                  <code><a class="autorefs autorefs-internal" title="TACMemoryResponse (tac.models.tac.TACMemoryResponse)" href="../models/#tac.models.TACMemoryResponse">TACMemoryResponse</a></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>Profile traits go on <code>conversation_context.profile</code>, not in the response.</p>
+              </div>
+            </td>
+          </tr>
+      </tbody>
+    </table>
+
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-function">
+
+
+<h4 id="tac.core.TAC.fetch_profile" class="doc doc-heading">
+            <span class="doc doc-object-name doc-function-name">fetch_profile</span>
+
+
+  <span class="doc doc-labels">
+      <small class="doc doc-label doc-label-async"><code>async</code></small>
+  </span>
+
+<a href="#tac.core.TAC.fetch_profile" class="headerlink" title="Permanent link">&para;</a></h4>
+<div class="doc-signature highlight"><pre><span></span><code><span class="nf">fetch_profile</span><span class="p">(</span><span class="n">profile_id</span><span class="p">:</span> <span class="n"><span title="str">str</span></span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n"><a class="autorefs autorefs-internal" title="ProfileResponse
+
+
+  
+      pydantic-model
+   (tac.models.memory.ProfileResponse)" href="../models/#tac.models.ProfileResponse">ProfileResponse</a></span> <span class="o">|</span> <span class="kc">None</span>
+</code></pre></div>
+
+    <div class="doc doc-contents ">
+
+        <p>Fetch a profile with its traits on demand.</p>
+<p>Uses <code>memory_config.trait_groups</code> to filter the traits. <code>retrieve_memory()</code>
+already does this automatically unless <code>memory_config.fetch_profile_traits</code>
+is False.</p>
+
+
+<p><span class="doc-section-title">Parameters:</span></p>
+    <table>
+      <thead>
+        <tr>
+          <th>Name</th>
+          <th>Type</th>
+          <th>Description</th>
+          <th>Default</th>
+        </tr>
+      </thead>
+      <tbody>
+          <tr class="doc-section-item">
+            <td>
+                <code>profile_id</code>
+            </td>
+            <td>
+                  <code><span title="str">str</span></code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>Profile ID to fetch.</p>
+              </div>
+            </td>
+            <td>
+                <em>required</em>
+            </td>
+          </tr>
+      </tbody>
+    </table>
+
+
+    <p><span class="doc-section-title">Returns:</span></p>
+    <table>
+      <thead>
+        <tr>
+          <th>Type</th>
+          <th>Description</th>
+        </tr>
+      </thead>
+      <tbody>
+          <tr class="doc-section-item">
+            <td>
+                  <code><a class="autorefs autorefs-internal" title="ProfileResponse
+
+
+  
+      pydantic-model
+   (tac.models.memory.ProfileResponse)" href="../models/#tac.models.ProfileResponse">ProfileResponse</a> | None</code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>The profile, or None when <code>profile_id</code> is empty, no Conversation Memory</p>
+              </div>
+            </td>
+          </tr>
+          <tr class="doc-section-item">
+            <td>
+                  <code><a class="autorefs autorefs-internal" title="ProfileResponse
+
+
+  
+      pydantic-model
+   (tac.models.memory.ProfileResponse)" href="../models/#tac.models.ProfileResponse">ProfileResponse</a> | None</code>
+            </td>
+            <td>
+              <div class="doc-md-description">
+                <p>client is configured, or the request fails.</p>
               </div>
             </td>
           </tr>

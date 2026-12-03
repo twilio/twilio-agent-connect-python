@@ -10,7 +10,7 @@
       
       
       
-        <link rel="canonical" href="https://twilio.github.io/twilio-agent-connect-python/2.6.0/api/channels/">
+        <link rel="canonical" href="https://twilio.github.io/twilio-agent-connect-python/2.7.0/api/channels/">
       
       
         <link rel="prev" href="../core/">
@@ -845,6 +845,17 @@
     <span class="md-ellipsis">
       
         on_call_ended
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#tac.channels.VoiceChannel.on_dtmf" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        on_dtmf
       
     </span>
   </a>
@@ -1705,6 +1716,17 @@
     <span class="md-ellipsis">
       
         on_call_ended
+      
+    </span>
+  </a>
+  
+</li>
+        
+          <li class="md-nav__item">
+  <a href="#tac.channels.VoiceChannel.on_dtmf" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        on_dtmf
       
     </span>
   </a>
@@ -4015,6 +4037,59 @@ exceptions are logged and swallowed.</p>
 
 
 <span class="n">voice_channel</span><span class="o">.</span><span class="n">on_call_ended</span><span class="p">(</span><span class="n">on_call_ended</span><span class="p">)</span>
+</code></pre></div>
+</details>
+
+    </div>
+
+</div>
+
+<div class="doc doc-object doc-function">
+
+
+<h4 id="tac.channels.VoiceChannel.on_dtmf" class="doc doc-heading">
+            <span class="doc doc-object-name doc-function-name">on_dtmf</span>
+
+
+<a href="#tac.channels.VoiceChannel.on_dtmf" class="headerlink" title="Permanent link">&para;</a></h4>
+<div class="doc-signature highlight"><pre><span></span><code><span class="nf">on_dtmf</span><span class="p">(</span><span class="n">callback</span><span class="p">:</span> <span class="n"><span title="tac.channels.voice.channel.DtmfHandler">DtmfHandler</span></span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span>
+</code></pre></div>
+
+    <div class="doc doc-contents ">
+
+        <p>Register a handler for DTMF keypresses, called once per key in order.</p>
+<p>Requires <code>dtmf_detection=True</code> on the ConversationRelay TwiML options;
+without it Twilio sends nothing and this never fires. Digits aren't
+buffered, so accumulating a multi-digit entry (an account number, a PIN)
+is the handler's job.</p>
+<p>A keypress initializes the conversation just as a prompt does, since a
+caller can type without ever speaking, so <code>send_response</code> works on it
+right away. If that initialization fails the digit still arrives, with
+<code>conversation_id</code> and <code>session</code> set to <code>None</code>. Keypresses don't cancel
+in-flight streaming on their own: that's a separate <code>interrupt</code>
+message, sent when <code>interruptible</code> includes <code>dtmf</code>.</p>
+<p>If the handler raises, TAC logs only the exception's type (never its
+message or traceback, which may hold the digit), passes the original
+exception to <code>TAC.on_error</code> with <code>conversation_id</code>, <code>call_sid</code> and
+<code>channel</code> as context, and the call continues. TAC never logs the digit.</p>
+<p>The handler runs on the call's WebSocket message loop, which waits for
+it before reading the next message, so later speech and interrupts
+queue behind it. Keep it quick (buffer the digit, <code>send_response</code>) and
+hand slow work such as an account lookup to <code>asyncio.create_task</code>.</p>
+
+
+<details class="example" open>
+  <summary>Example</summary>
+  <div class="highlight"><pre><span></span><code><span class="n">digits</span><span class="p">:</span> <span class="nb">dict</span><span class="p">[</span><span class="nb">str</span><span class="p">,</span> <span class="nb">str</span><span class="p">]</span> <span class="o">=</span> <span class="p">{}</span>
+
+
+<span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">on_dtmf</span><span class="p">(</span><span class="n">event</span><span class="p">:</span> <span class="n">DtmfEvent</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+    <span class="k">if</span> <span class="n">event</span><span class="o">.</span><span class="n">conversation_id</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="k">return</span>
+    <span class="n">digits</span><span class="p">[</span><span class="n">event</span><span class="o">.</span><span class="n">conversation_id</span><span class="p">]</span> <span class="o">=</span> <span class="n">digits</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">event</span><span class="o">.</span><span class="n">conversation_id</span><span class="p">,</span> <span class="s2">&quot;&quot;</span><span class="p">)</span> <span class="o">+</span> <span class="n">event</span><span class="o">.</span><span class="n">digit</span>
+
+
+<span class="n">voice_channel</span><span class="o">.</span><span class="n">on_dtmf</span><span class="p">(</span><span class="n">on_dtmf</span><span class="p">)</span>
 </code></pre></div>
 </details>
 
