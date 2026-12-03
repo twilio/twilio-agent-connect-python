@@ -1007,9 +1007,6 @@ async def create_conversation_configuration(request: Request) -> dict:
             },
             "VOICE": {
                 "statusTimeouts": {"inactive": 5, "closed": 30},
-                "captureRules": [
-                    {"from": "*", "to": twilio_phone, "metadata": {"callType": "PSTN"}}
-                ],
             },
         },
         "statusCallbacks": [{"url": webhook_url, "method": "POST"}],
