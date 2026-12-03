@@ -414,11 +414,11 @@ class TestVoiceChannel:
     @pytest.mark.parametrize(
         "dialed", ["sip:agent@example.sip.twilio.com", "client:agent", "SIP:agent@example.com"]
     )
-    async def test_initialize_orchestrated_conversation_sip_or_client_uses_default(
+    async def test_initialize_orchestrated_conversation_sip_or_client_looks_up_default(
         self, dialed: str
     ) -> None:
         """SIP and Twilio Client calls dial a URI, not a phone number, so the
-        agent resolves from the default `phone_number`."""
+        agent is looked up on the default `phone_number`."""
         _, channel = self._agent_resolution_fixture("conv_sip")
         setup_msg = SetupMessage(
             type="setup",

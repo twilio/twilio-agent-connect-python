@@ -450,8 +450,10 @@ class ConversationRelayProvider(VoiceProvider):
         # allowlist. A phone number outside it gets no agent: guessing the
         # default would misroute handoff. (`handle_incoming_call` rejects such
         # calls; this is reached only when the host served its own TwiML.)
-        # A missing dialed number or a SIP/client URI uses the default, since
-        # `phone_numbers` says nothing about those.
+        # A missing dialed number or a SIP/client URI is looked up on the
+        # default, since `phone_numbers` says nothing about those. A
+        # conversation pre-created for a SIP/client call stores the URI as the
+        # agent's address, so the default finds no agent there.
         cfg = self.channel.tac.config
         dialed = self._agent_address(setup_msg)
         agent_number: str | None
