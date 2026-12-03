@@ -470,14 +470,6 @@ class ConversationRelayProvider(VoiceProvider):
             if agent_number is not None
             else None
         )
-        agent_address = (
-            next(
-                (a.address for a in agent_participant.addresses if a.channel == "VOICE"),
-                None,
-            )
-            if agent_participant and agent_participant.addresses
-            else None
-        )
 
         self._websocket_manager.add_websocket(conv_id, websocket)
         session = self.channel._start_conversation(conv_id, profile_id)
@@ -497,11 +489,8 @@ class ConversationRelayProvider(VoiceProvider):
             # agent_participant is only ever resolved when agent_number is not
             # None (see the guarded _find_agent_participant call above).
             assert agent_number is not None
-            # Fall back to the number we matched on — the participant owns it
-            # by definition, so it's a meaningful address even in the unlikely
-            # case it carries no explicit VOICE address.
             session.ai_agent_info = AuthorInfo(
-                address=agent_address or agent_number,
+                address=agent_number,
                 participant_id=agent_participant.id,
             )
 

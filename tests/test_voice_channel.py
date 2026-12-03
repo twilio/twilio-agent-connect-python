@@ -321,6 +321,49 @@ class TestVoiceChannel:
         assert session.ai_agent_info.participant_id == "part_agent"
         assert session.ai_agent_info.address == "+15559990000"
 
+    @pytest.mark.asyncio
+    async def test_initialize_conversation_uses_dialed_number_for_multi_address_agent(
+        self,
+    ) -> None:
+        """An agent participant owning several VOICE addresses gets the dialed
+        number, not whichever address it lists first."""
+        config = get_test_config()
+        config["phone_numbers"] = ["+15551234567", "+15559990000"]
+        tac = TAC(config)
+        channel = VoiceChannel(tac)
+
+        conversation = ConversationResponse(id="conv_multi", accountId="ACtest123", status="ACTIVE")
+        agent = ParticipantResponse(
+            id="part_agent",
+            conversationId="conv_multi",
+            accountId="ACtest123",
+            name="Agent",
+            type="AI_AGENT",
+            addresses=[
+                ParticipantAddress(channel="VOICE", address="+15551234567"),
+                ParticipantAddress(channel="VOICE", address="+15559990000"),
+            ],
+        )
+        co_client = MagicMock()
+        co_client.list_conversations = AsyncMock(return_value=[conversation])
+        co_client.list_participants = AsyncMock(return_value=[agent])
+        tac.conversation_orchestrator_client = co_client
+
+        setup_msg = SetupMessage(
+            type="setup",
+            callSid="CALL_MULTI",
+            **{"from": "+15559998888", "to": "+15559990000", "direction": "inbound"},
+        )
+
+        conv_id, _ = await channel._provider._initialize_orchestrated_conversation(
+            "CALL_MULTI", setup_msg, MagicMock()
+        )
+
+        session = channel._conversations[conv_id]
+        assert session.ai_agent_info is not None
+        assert session.ai_agent_info.participant_id == "part_agent"
+        assert session.ai_agent_info.address == "+15559990000"
+
     @staticmethod
     def _agent_resolution_fixture(conv_id: str) -> tuple[TAC, VoiceChannel]:
         tac = TAC(get_test_config())  # phone_number="+15551234567", no extra phone_numbers
