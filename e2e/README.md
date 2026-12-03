@@ -1,18 +1,29 @@
 # Live end-to-end tests
 
 These tests run the examples in `getting_started/examples` unchanged against real
-Twilio. Another Twilio number plays the customer: the test sends SMS from it to the
-agent number, and the example's reply travels back through Conversation Orchestrator,
-a public tunnel and the example running locally.
+Twilio. Another Twilio number plays the customer: the test texts or calls the agent
+number from it, and the example running locally answers through Conversation
+Orchestrator (SMS) or ConversationRelay (voice) and a public tunnel.
 
 ```
-customer number ──SMS──► Twilio ──► CO webhook ──► tunnel ──► example (local TAC server)
-      ▲                                                                   │
-      └──────────── test polls the Messages API for the reply ◄───────────┘
+SMS:   customer ──SMS──► Twilio ──► CO webhook ──► tunnel ──► example (local TAC server)
+          ▲                                                            │
+          └────── test polls the Messages API for the reply ◄──────────┘
+
+Voice: customer ──call──► Twilio ──voice webhook──► tunnel ──► example /twiml
+                            │                                     │
+                            ConversationRelay ◄──WebSocket, tunnel─┘
+                            │ records each turn in CO
+                            ▼
+          test polls the CO conversation for the call's turns
 ```
 
-They are not part of `make test` or CI. Each run sends a handful of real SMS,
-which costs a few cents.
+A spoken reply can't be read back like an SMS, so the voice test checks the call's
+turns in the CO conversation instead: what the customer said, as ConversationRelay
+transcribed it, and what the agent answered.
+
+They are not part of `make test` or CI. Each run sends a few real SMS and places a
+short call, which costs a few cents.
 
 ## Setup
 
@@ -22,7 +33,8 @@ variables (`TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_API_KEY`,
 `TWILIO_API_SECRET`, `TWILIO_PHONE_NUMBER`, `TWILIO_CONVERSATION_CONFIGURATION_ID`) and
 `TWILIO_VOICE_PUBLIC_DOMAIN`, the public domain your tunnel forwards. The Conversation
 Orchestrator configuration's status callback must be `https://<domain>/webhook`, and its
-SMS capture rules must cover the agent number.
+SMS capture rules must cover the agent number. For the voice test, the agent number's
+voice webhook must be `https://<domain>/twiml` (POST).
 
 The customer side is the suite's own, in `e2e/.env` (gitignored):
 
@@ -67,14 +79,18 @@ multi-word expression inside it (`E2E_ARGS="-k 'overview and not voice'"`): Make
 - `harness/example.py`: runs an example from `getting_started/examples` unchanged, in its
   own process, as the agent. It reads `getting_started/examples/.env` itself, just as when
   you run it by hand.
-- `harness/customer.py`: sends SMS from the customer number and polls for replies.
-- `test_examples.py`: one test per example. Each test names its example by its path from
-  the repo root, in its docstring and in its `run_example(...)` call. Only examples that
-  answer SMS without an LLM are covered (for now `overview.py`).
+- `harness/customer.py`: texts and calls the agent from the customer number, and polls
+  for SMS replies.
+- `harness/agent.py`: reads the agent's account with the examples' credentials: the agent
+  side of a call and the call's turns in its CO conversation.
+- `test_examples.py`: one test per example and channel. Each test names its example by
+  its path from the repo root, in its docstring and in its `run_example(...)` call. Only
+  examples that answer without an LLM are covered (for now `overview.py`, over SMS and
+  voice).
 
 ## Known behavior: same account, two replies
 
-This applies only when the customer number is on the agent's account.
+This applies only to SMS, and only when the customer number is on the agent's account.
 
 Twilio keeps one Message record per side of an SMS that is on your account. A real
 customer's phone isn't on your account, so their SMS to the agent is one `inbound`
@@ -92,8 +108,15 @@ subaccount avoids both.
 
 Each test runs one example. Add it to `test_examples.py`: call
 `run_example("getting_started/examples/<file>.py")` with the example's path from the repo
-root, then drive the customer with `customer.send_sms()` / `customer.wait_for_sms()`.
-Include the `nonce` fixture in every message so the test only matches its own replies.
+root, then drive the customer:
+
+- **SMS**: `customer.send_sms()` / `customer.wait_for_sms()`. Include the `nonce` fixture
+  in every message so the test only matches its own replies.
+- **Voice**: `customer.call()`, then `agent_account.wait_for_inbound_call()` and
+  `agent_account.wait_for_voice_turns()`; hang up with `customer.hang_up()` in a
+  `finally`. The call scopes the turns, so no nonce is needed. Speech recognition may
+  vary in case and punctuation, so match what the customer said loosely.
+
 Start the docstring with the example's path, then one line on what it checks: the `/e2e`
-report uses it as the feature description. Only examples that answer SMS without an LLM
-can be asserted exactly.
+report uses it as the feature description. Only examples that answer without an LLM can
+be asserted exactly.

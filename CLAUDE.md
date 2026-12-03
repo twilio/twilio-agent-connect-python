@@ -55,7 +55,7 @@ src/tac/
 └── utils/               # Conversation metadata, expiring dict, PII redaction, timestamps
 
 tests/                   # Flat pytest suite, organised by feature (channels, scaling, relay-only mode, ...)
-e2e/                     # Live end-to-end suite: runs getting_started examples against real SMS via a tunnel (not in CI)
+e2e/                     # Live end-to-end suite: runs getting_started examples against real SMS and calls via a tunnel (not in CI)
 getting_started/         # Runnable examples (examples/features, examples/partners) and the twilio_setup wizard
 docs/                    # MkDocs sources for the published API reference
 ```

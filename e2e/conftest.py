@@ -1,7 +1,7 @@
 """Fixtures for the live end-to-end suite.
 
-These tests talk to real Twilio: they send real SMS (a few cents a run) from a
-customer number to the agent number and wait for the agent's reply. See
+These tests talk to real Twilio: they text and call the agent number from a customer
+number (a few cents a run) and wait for the agent's reply. See
 `e2e/README.md` for the setup.
 """
 
@@ -16,6 +16,7 @@ import pytest
 from dotenv import dotenv_values, load_dotenv
 from twilio.rest import Client
 
+from e2e.harness.agent import AgentAccount
 from e2e.harness.customer import Customer
 from e2e.harness.example import ExampleServer
 
@@ -81,6 +82,14 @@ def customer() -> Customer:
         _customer_var("E2E_CUSTOMER_ACCOUNT_SID"),
     )
     return Customer(client, _customer_var("E2E_CUSTOMER_NUMBER"), _agent_var("TWILIO_PHONE_NUMBER"))
+
+
+@pytest.fixture(scope="session")
+def agent_account() -> AgentAccount:
+    """The agent's account, read with the examples' credentials: calls and CO conversations."""
+    api_key, api_secret = _agent_var("TWILIO_API_KEY"), _agent_var("TWILIO_API_SECRET")
+    client = Client(api_key, api_secret, _agent_var("TWILIO_ACCOUNT_SID"))
+    return AgentAccount(client, api_key, api_secret, os.environ.get("TWILIO_REGION") or None)
 
 
 @pytest.fixture

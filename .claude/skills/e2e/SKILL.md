@@ -9,14 +9,16 @@ allowed-tools: Read, Grep, Glob, Bash(uv run python .claude/skills/e2e/check_env
 
 Read `e2e/README.md` once if you haven't: it has the setup and the known behavior of the
 suite. `make e2e` runs examples from `getting_started/examples` unchanged on a local
-port, one per test, sends real SMS from the customer number to the agent number and
-waits for the replies. Each run sends a handful of real SMS (a few cents).
+port, one per test, texts and calls the agent number from the customer number and
+waits for the replies: SMS replies from the Messages API, voice replies from the call's
+turns in the CO conversation. Each run sends a few real SMS and places a short call (a
+few cents).
 
 The user runs ngrok or a similar tunneling tool themselves. Neither the suite nor you
 start, stop or check it.
 
 If the customer number is on the agent's account, the agent replying twice to each
-message is expected (see "Known behavior" in the README); tests match on the first reply.
+SMS is expected (see "Known behavior" in the README); tests match on the first reply.
 
 `$ARGUMENTS`, if given, selects tests: pass it as `E2E_ARGS="-k '<expression>'"`. Keep the
 inner quotes: Make expands `E2E_ARGS` unquoted, so without them a multi-word expression
@@ -50,7 +52,7 @@ it used other values, ask the user whether their shell sets any `TWILIO_*` or
 make e2e E2E_ARGS="-k '<expression>'"   # or plain `make e2e` with no arguments
 ```
 
-It takes about 10 seconds. Use a 10 minute timeout. Note the start time.
+It takes about 30 seconds. Use a 10 minute timeout. Note the start time.
 
 For a failure, read the pytest output:
 
@@ -59,8 +61,10 @@ For a failure, read the pytest output:
 | Fixture error before any test | A variable is missing; the message names it |
 | Test FAILED with `Port ... is already in use` | Something else (often the user's own example server) holds the port; ask the user to stop it |
 | Test FAILED with `... exited with code ...` or `did not listen` | The example didn't start: its traceback is under "Captured stdout/stderr" |
-| Twilio error when sending (20003, 21606, ...) | The `E2E_CUSTOMER_*` credentials are wrong, or the customer number isn't on that account or can't send; the traceback has Twilio's error |
+| Twilio error when texting or calling (20003, 21606, 21215, ...) | The `E2E_CUSTOMER_*` credentials are wrong, the customer number isn't on that account or can't text or call, or the account's Geo Permissions block the agent number (21215); the traceback has Twilio's error |
 | `No SMS from ... containing ...` after the timeout | No reply was delivered: most often the tunnel isn't running or doesn't forward the domain to the port, or the CO configuration's status callback isn't `https://<domain>/webhook`. Ask the user to check it, and the Twilio Console Debugger for webhook errors (11200) |
+| `No call from ... reached the agent` | The call didn't reach the agent number: the traceback or the customer account's call log has Twilio's error |
+| `No turn by <agent number> containing ...` after the timeout | The call connected but no reply was recorded: most often the agent number's voice webhook isn't `https://<domain>/twiml`, or the tunnel doesn't forward to the port. The message lists the turns CO recorded so far; check the Debugger for 11200 on `/twiml` |
 | Traceback from TAC in the output | TAC got the webhook and failed: likely a TAC bug |
 | Reply text differs from the expectation | Behavior change in TAC or in the example the test runs |
 

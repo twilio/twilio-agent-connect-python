@@ -2,14 +2,16 @@
 
 The client is for the account the customer number is on, which may differ from the
 agent's. The number needs no webhook: its inbound messages are read back by polling
-that account's Messages API.
+that account's Messages API, and its calls follow inline TwiML.
 """
 
 from __future__ import annotations
 
 import time
+import warnings
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+from xml.sax.saxutils import escape
 
 from twilio.rest import Client
 
@@ -21,7 +23,7 @@ class ReceivedMessage:
 
 
 class Customer:
-    """Sends SMS from the customer number and waits for the agent's replies."""
+    """Texts and calls the agent from the customer number, and waits for SMS replies."""
 
     def __init__(self, client: Client, number: str, agent_number: str) -> None:
         self.client = client
@@ -30,6 +32,32 @@ class Customer:
 
     def send_sms(self, body: str) -> None:
         self.client.messages.create(from_=self.number, to=self.agent_number, body=body)
+
+    def call(self, say: str, listen: int = 15) -> str:
+        """Call the agent, say `say` once its greeting is over, listen, then hang up.
+
+        Returns the customer side's call SID. The call follows inline TwiML, so the
+        customer number needs no voice webhook either.
+        """
+        twiml = (
+            f'<Response><Pause length="4"/><Say>{escape(say)}</Say>'
+            f'<Pause length="{listen}"/></Response>'
+        )
+        call = self.client.calls.create(from_=self.number, to=self.agent_number, twiml=twiml)
+        return str(call.sid)
+
+    def hang_up(self, call_sid: str) -> None:
+        """End the call if it is still going; a call that already ended is left alone.
+
+        Meant for a `finally`, so a failure here only warns: it must not hide the
+        test's own error. The call ends by itself after its TwiML anyway.
+        """
+        try:
+            call = self.client.calls(call_sid).fetch()
+            if call.status in ("queued", "ringing", "in-progress"):
+                self.client.calls(call_sid).update(status="completed")
+        except Exception as exc:  # Broad on purpose: see the docstring.
+            warnings.warn(f"Could not hang up call {call_sid}: {exc}", stacklevel=2)
 
     def wait_for_sms(
         self,
