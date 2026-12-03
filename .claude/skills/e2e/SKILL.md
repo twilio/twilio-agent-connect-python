@@ -15,8 +15,8 @@ waits for the replies. Each run sends a handful of real SMS (a few cents).
 The user runs ngrok or a similar tunneling tool themselves. Neither the suite nor you
 start, stop or check it.
 
-The agent replying twice to each message is expected (see "Known behavior" in the
-README); tests match on the first reply.
+If the customer number is on the agent's account, the agent replying twice to each
+message is expected (see "Known behavior" in the README); tests match on the first reply.
 
 `$ARGUMENTS`, if given, selects tests: pass it as `E2E_ARGS="-k '<expression>'"`. Keep the
 inner quotes: Make expands `E2E_ARGS` unquoted, so without them a multi-word expression
@@ -33,14 +33,16 @@ It prints variable names, never values. Never print or echo an env file yourself
 - **`getting_started/examples/.env` not found or incomplete**: the examples aren't set up.
   Point the user to `getting_started/README.md` and name the missing variables.
 - **`e2e/.env` not found or incomplete**: tell the user to
-  `cp e2e/.env.example e2e/.env` and set `E2E_CUSTOMER_NUMBER`.
+  `cp e2e/.env.example e2e/.env` and fill in the customer number and the credentials of
+  the account it is on (the README explains the choice of account).
 
 The user fills in the values; don't create the files or write values into them yourself.
 Continue only when every line is `OK` (exit code 0).
 
 The check reads only the files, but variables already set in the shell take precedence
 over them when the tests and examples run. If the check passes and the run behaves as if
-it used other values, ask the user whether their shell sets any `TWILIO_*` variables.
+it used other values, ask the user whether their shell sets any `TWILIO_*` or
+`E2E_CUSTOMER_*` variables.
 
 ## 2. Run
 
@@ -57,14 +59,15 @@ For a failure, read the pytest output:
 | Fixture error before any test | A variable is missing; the message names it |
 | Test FAILED with `Port ... is already in use` | Something else (often the user's own example server) holds the port; ask the user to stop it |
 | Test FAILED with `... exited with code ...` or `did not listen` | The example didn't start: its traceback is under "Captured stdout/stderr" |
-| Twilio error when sending | The customer number can't send; the traceback has Twilio's error |
+| Twilio error when sending (20003, 21606, ...) | The `E2E_CUSTOMER_*` credentials are wrong, or the customer number isn't on that account or can't send; the traceback has Twilio's error |
 | `No SMS from ... containing ...` after the timeout | No reply was delivered: most often the tunnel isn't running or doesn't forward the domain to the port, or the CO configuration's status callback isn't `https://<domain>/webhook`. Ask the user to check it, and the Twilio Console Debugger for webhook errors (11200) |
 | Traceback from TAC in the output | TAC got the webhook and failed: likely a TAC bug |
 | Reply text differs from the expectation | Behavior change in TAC or in the example the test runs |
 
-In the Debugger, only 11200 errors from during this run count. Each passing test also
-leaves one: the second webhook of the double reply reaches the example after the test has
-stopped it. 11200s from after a test finished are that, not a failure.
+In the Debugger, only 11200 errors from during this run count. With the customer number
+on the agent's account, each passing test also leaves one: the second webhook of the
+double reply reaches the example after the test has stopped it. 11200s from after a test
+finished are that, not a failure.
 
 Separate "TAC bug" from "setup or Twilio problem". Don't edit SDK code to make a test
 pass; if you find a TAC bug, describe it and ask before fixing.

@@ -1,7 +1,8 @@
-"""The simulated customer: a second Twilio number driven through the REST API.
+"""The simulated customer: a Twilio number driven through the REST API.
 
-The customer number needs no webhook. Its inbound messages are read back by
-polling the Messages API, so a test only needs the number itself.
+The client is for the account the customer number is on, which may differ from the
+agent's. The number needs no webhook: its inbound messages are read back by polling
+that account's Messages API.
 """
 
 from __future__ import annotations

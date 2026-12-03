@@ -3,8 +3,9 @@
 Usage:
     uv run python .claude/skills/e2e/check_env.py
 
-The examples under test read `getting_started/examples/.env`; `e2e/.env` adds
-only the customer number. Prints variable names, never their values.
+The examples under test read `getting_started/examples/.env` (the agent side);
+`e2e/.env` has the customer side: its number and its account's credentials.
+Prints variable names, never their values.
 """
 
 from __future__ import annotations
@@ -25,11 +26,16 @@ REQUIRED = {
         "TWILIO_CONVERSATION_CONFIGURATION_ID",
         "TWILIO_VOICE_PUBLIC_DOMAIN",
     ],
-    "e2e/.env": ["E2E_CUSTOMER_NUMBER"],
+    "e2e/.env": [
+        "E2E_CUSTOMER_NUMBER",
+        "E2E_CUSTOMER_ACCOUNT_SID",
+        "E2E_CUSTOMER_API_KEY",
+        "E2E_CUSTOMER_API_SECRET",
+    ],
 }
 HINTS = {
     "getting_started/examples/.env": "set up the examples first (getting_started/README.md)",
-    "e2e/.env": "copy e2e/.env.example to e2e/.env and fill it in",
+    "e2e/.env": "copy e2e/.env.example to e2e/.env and fill in the customer side",
 }
 
 

@@ -1,7 +1,7 @@
 # Live end-to-end tests
 
 These tests run the examples in `getting_started/examples` unchanged against real
-Twilio. A second Twilio number plays the customer: the test sends SMS from it to the
+Twilio. Another Twilio number plays the customer: the test sends SMS from it to the
 agent number, and the example's reply travels back through Conversation Orchestrator,
 a public tunnel and the example running locally.
 
@@ -24,15 +24,24 @@ variables (`TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_API_KEY`,
 Orchestrator configuration's status callback must be `https://<domain>/webhook`, and its
 SMS capture rules must cover the agent number.
 
-The suite adds one variable of its own, in `e2e/.env` (gitignored):
+The customer side is the suite's own, in `e2e/.env` (gitignored):
 
 ```bash
 cp e2e/.env.example e2e/.env
 ```
 
-- `E2E_CUSTOMER_NUMBER`: a second number on the **same account**. It needs no webhook and
-  must not be `TWILIO_PHONE_NUMBER`. See "Known behavior" below for what sharing the
-  account does.
+- `E2E_CUSTOMER_NUMBER`: the number that plays the customer. It needs no webhook and
+  must not be `TWILIO_PHONE_NUMBER`.
+- `E2E_CUSTOMER_ACCOUNT_SID`, `E2E_CUSTOMER_API_KEY`, `E2E_CUSTOMER_API_SECRET`: the
+  account that number is on, used to send from it and read the replies. The key needs
+  to create and read Messages.
+
+Which account the customer number is on is your choice:
+
+- **Another account or a subaccount** (recommended): each message gets one reply, as a
+  real customer's would.
+- **The agent's own account**: fill in the same account's values. It works, but the
+  agent replies twice to each message; see "Known behavior" below.
 
 You also need **ngrok** or a similar tunneling tool, running before the suite and
 forwarding that domain to the examples' port (`TWILIO_SERVER_PORT`, default 8000), for
@@ -63,20 +72,21 @@ multi-word expression inside it (`E2E_ARGS="-k 'overview and not voice'"`): Make
   the repo root, in its docstring and in its `run_example(...)` call. Only examples that
   answer SMS without an LLM are covered (for now `overview.py`).
 
-## Known behavior: the agent replies twice
+## Known behavior: same account, two replies
+
+This applies only when the customer number is on the agent's account.
 
 Twilio keeps one Message record per side of an SMS that is on your account. A real
 customer's phone isn't on your account, so their SMS to the agent is one `inbound`
-record. The customer number here is on the same account, so each SMS from it is two
-records with the same From and To: the customer side's `outbound-api` and the agent
-side's `inbound`. CO's SMS capture rules match on From and To, not direction, so both
-match `* → agent number`, CO adds two communications, and the agent replies twice. A
-real phone gets one reply.
+record. A customer number on the same account makes each SMS two records with the same
+From and To: the customer side's `outbound-api` and the agent side's `inbound`. CO's
+SMS capture rules match on From and To, not direction, so both match
+`* → agent number`, CO adds two communications, and the agent replies twice.
 
 Tests match on the first reply, so they pass. The second webhook usually reaches the
 example after the test has stopped it, so a passing run also leaves a webhook error
 (11200) in the Twilio Console Debugger. A customer number on another account or a
-subaccount would avoid both.
+subaccount avoids both.
 
 ## Adding a test
 
