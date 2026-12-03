@@ -22,6 +22,7 @@ from tac.models.session import AuthorInfo, ConversationSession
 from tac.models.voice import (
     AmdEvent,
     CallStatusEvent,
+    DtmfEvent,
     RecordingEvent,
     TwiMLRequest,
     VoiceTwiMLOptions,
@@ -36,6 +37,7 @@ CallStatusHandler = Callable[[CallStatusEvent], Awaitable[None]]
 AmdHandler = Callable[[AmdEvent], Awaitable[None]]
 RecordingHandler = Callable[[RecordingEvent], Awaitable[None]]
 CallEndedHandler = Callable[[ConversationSession], Awaitable[None]]
+DtmfHandler = Callable[[DtmfEvent], Awaitable[None]]
 
 #: Channel name Conversation Orchestrator uses for voice participants. Not
 #: ``get_channel_name()``, which is provider-specific.
@@ -120,6 +122,7 @@ class VoiceChannel(BaseChannel):
         self._on_amd: AmdHandler | None = None
         self._on_recording: RecordingHandler | None = None
         self._on_call_ended: CallEndedHandler | None = None
+        self._on_dtmf: DtmfHandler | None = None
         self._twilio_client: Client | None = None
         # Live calls whose conversation CO already closed mid-call: their
         # `on_conversation_ended` has fired, so teardown doesn't fire it again.
@@ -235,6 +238,47 @@ class VoiceChannel(BaseChannel):
             ```
         """
         self._on_call_ended = callback
+
+    def on_dtmf(self, callback: DtmfHandler) -> None:
+        """Register a handler for DTMF keypresses, called once per key in order.
+
+        Requires `dtmf_detection=True` on the ConversationRelay TwiML options;
+        without it Twilio sends nothing and this never fires. Digits aren't
+        buffered, so accumulating a multi-digit entry (an account number, a PIN)
+        is the handler's job.
+
+        A keypress initializes the conversation just as a prompt does, since a
+        caller can type without ever speaking, so `send_response` works on it
+        right away. If that initialization fails the digit still arrives, with
+        `conversation_id` and `session` set to `None`. Keypresses don't cancel
+        in-flight streaming on their own: that's a separate `interrupt`
+        message, sent when `interruptible` includes `dtmf`.
+
+        If the handler raises, TAC logs only the exception's type (never its
+        message or traceback, which may hold the digit), passes the original
+        exception to `TAC.on_error` with `conversation_id`, `call_sid` and
+        `channel` as context, and the call continues. TAC never logs the digit.
+
+        The handler runs on the call's WebSocket message loop, which waits for
+        it before reading the next message, so later speech and interrupts
+        queue behind it. Keep it quick (buffer the digit, `send_response`) and
+        hand slow work such as an account lookup to `asyncio.create_task`.
+
+        Example:
+            ```python
+            digits: dict[str, str] = {}
+
+
+            async def on_dtmf(event: DtmfEvent) -> None:
+                if event.conversation_id is None:
+                    return
+                digits[event.conversation_id] = digits.get(event.conversation_id, "") + event.digit
+
+
+            voice_channel.on_dtmf(on_dtmf)
+            ```
+        """
+        self._on_dtmf = callback
 
     def _get_twilio_client(self) -> Client:
         if self._twilio_client is None:

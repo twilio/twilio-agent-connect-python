@@ -61,6 +61,8 @@ from tac.models.tac import (
 from tac.models.voice import (
     AmdEvent,
     CallStatusEvent,
+    DtmfEvent,
+    DtmfMessage,
     InterruptMessage,
     RecordingEvent,
     VoiceTwiMLOptions,
@@ -93,6 +95,8 @@ __all__ = [
     "ConversationRequest",
     "ConversationResponse",
     "ConversationSession",
+    "DtmfEvent",
+    "DtmfMessage",
     "ExecutionDetails",
     "HandoffPayload",
     "InitiateChatConversationOptions",

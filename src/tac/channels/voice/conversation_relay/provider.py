@@ -29,6 +29,8 @@ from tac.models.outbound import (
 from tac.models.session import AuthorInfo
 from tac.models.voice import (
     ConversationRelayCallbackPayload,
+    DtmfEvent,
+    DtmfMessage,
     InterruptMessage,
     PromptMessage,
     SetupMessage,
@@ -524,8 +526,8 @@ class ConversationRelayProvider(VoiceProvider):
         session_state = None
         # This call's background CO conversation lookup task (kicked off
         # below on "setup"), consumed and reset to None on the first
-        # "prompt". Still non-None in `finally` means the call ended before
-        # any prompt arrived.
+        # "prompt" or "dtmf". Still non-None in `finally` means the call ended
+        # before either arrived.
         init_task: asyncio.Task[tuple[str, SessionState | None]] | None = None
 
         try:
@@ -551,41 +553,60 @@ class ConversationRelayProvider(VoiceProvider):
                         )
                     )
 
+                # Set when the background lookup failed on a keypress, which
+                # swallows it; a later prompt re-raises it instead of falling
+                # through to the relay-only branch below.
+                init_error: Exception | None = None
+
+                async def ensure_conversation() -> None:
+                    """Resolve this call's conversation on the first message needing one.
+
+                    Shared by "prompt" and "dtmf": a caller can press a key
+                    before ever speaking, and until the session and WebSocket
+                    are registered a handler has nothing to respond on.
+                    """
+                    nonlocal conv_id, session_state, init_task, init_error
+                    if conv_id or not call_sid:
+                        return
+                    if init_error is not None:
+                        raise init_error
+                    if init_task is not None:
+                        # Clear before awaiting so a failure here doesn't
+                        # leave `finally` re-awaiting (and re-logging) this
+                        # same task. If still polling, this just waits it
+                        # out. (None here only means relay-only mode — see
+                        # "setup".)
+                        task_to_await = init_task
+                        init_task = None
+                        try:
+                            conv_id, session_state = await task_to_await
+                        except Exception as e:
+                            init_error = e
+                            raise
+                        return
+
+                    conv_id = call_sid
+                    self._websocket_manager.add_websocket(conv_id, websocket)
+                    session = self.channel._start_conversation(conv_id, profile_id=None)
+                    # Relay-only: conv_id == call_sid.
+                    session.call_sid = call_sid
+
+                    customer = self._customer_address(setup_msg)
+                    if customer:
+                        session.author_info = AuthorInfo(address=customer)
+
+                    if self.session_manager is not None:
+                        session_state = self.session_manager.get_or_create_session(conv_id)
+
+                    self._track_conversation_initialized(conv_id)
+
                 # Process all subsequent messages
                 while True:
                     data = await websocket.receive_json()
                     msg_type = data.get("type")
 
                     if msg_type == "prompt":
-                        if not conv_id and call_sid:
-                            if init_task is not None:
-                                # Clear before awaiting so a failure here
-                                # doesn't leave `finally` re-awaiting (and
-                                # re-logging) this same task. If still
-                                # polling, this just waits it out. (None here
-                                # only means relay-only mode — see "setup".)
-                                task_to_await = init_task
-                                init_task = None
-                                conv_id, session_state = await task_to_await
-                            else:
-                                conv_id = call_sid
-                                self._websocket_manager.add_websocket(conv_id, websocket)
-                                session = self.channel._start_conversation(conv_id, profile_id=None)
-                                # Relay-only: conv_id == call_sid.
-                                session.call_sid = call_sid
-
-                                customer = self._customer_address(setup_msg)
-                                if customer:
-                                    self.channel._conversations[conv_id].author_info = AuthorInfo(
-                                        address=customer,
-                                    )
-
-                                if self.session_manager is not None:
-                                    session_state = self.session_manager.get_or_create_session(
-                                        conv_id
-                                    )
-
-                                self._track_conversation_initialized(conv_id)
+                        await ensure_conversation()
 
                         if conv_id:
                             await self._handle_prompt_async(conv_id, data, session_state)
@@ -598,6 +619,20 @@ class ConversationRelayProvider(VoiceProvider):
                             self.logger.warning(
                                 "Received interrupt before conversation initialized"
                             )
+                    elif msg_type == "dtmf":
+                        # Unlike a prompt, an init failure here is logged, not
+                        # raised: the digit is still worth delivering, just
+                        # without a conversation.
+                        try:
+                            await ensure_conversation()
+                        except Exception as e:
+                            self.logger.warning(
+                                "Conversation initialization failed on DTMF keypress, "
+                                "delivering digit without a conversation",
+                                call_sid=call_sid,
+                                error=describe_error(e),
+                            )
+                        await self._handle_dtmf(conv_id, call_sid, data)
                     else:
                         self.logger.debug(f"Skip message type received: {msg_type}")
             else:
@@ -612,8 +647,8 @@ class ConversationRelayProvider(VoiceProvider):
             cancelled_error: asyncio.CancelledError | None = None
             we_cancelled_it = False
             if init_task is not None:
-                # Call ended before any prompt arrived, so the background
-                # lookup was never awaited.
+                # Call ended before any prompt or keypress arrived, so the
+                # background lookup was never awaited.
                 if not init_task.done():
                     init_task.cancel()
                     we_cancelled_it = True
@@ -627,8 +662,8 @@ class ConversationRelayProvider(VoiceProvider):
                     cancelled_error = e
                     result = None
                 except Exception as e:
-                    # No prompt ever arrived to surface this failure via the
-                    # outer except Exception above, so log it here instead.
+                    # No prompt or keypress claimed the lookup to surface this
+                    # failure, so log it here instead.
                     self.logger.error(
                         f"Background CO conversation lookup failed: {e}",
                         call_sid=call_sid,
@@ -845,6 +880,66 @@ class ConversationRelayProvider(VoiceProvider):
             self._handle_interrupt(conv_id, interrupt_msg)
         except Exception as e:
             self.logger.error(f"Failed to handle interrupt: {str(e)}")
+
+    async def _handle_dtmf(
+        self,
+        conv_id: str | None,
+        call_sid: str | None,
+        data: dict[str, Any],
+    ) -> None:
+        """Deliver one caller keypress to the `on_dtmf` handler.
+
+        Never logs the digit: callers type account numbers and PINs on the
+        keypad, and nothing downstream scrubs it. Handler exceptions are logged
+        and passed to `TAC.on_error` so one bad keypress doesn't end the call.
+        """
+        try:
+            dtmf_msg = DtmfMessage(**data)
+        except ValidationError as e:
+            # Only each error's location and message: pydantic's `input` would
+            # carry the raw value.
+            self.logger.debug(
+                "Invalid or unrecognized WebSocket message, skipping",
+                validation_errors=[
+                    {"path": ".".join(str(part) for part in err["loc"]), "message": err["msg"]}
+                    for err in e.errors()
+                ],
+            )
+            return
+
+        self.logger.debug("DTMF keypress", conversation_id=conv_id, call_sid=call_sid)
+
+        handler = self.channel._on_dtmf
+        if handler is None:
+            return
+
+        session = self.channel._conversations.get(conv_id) if conv_id else None
+        event = DtmfEvent(
+            conversation_id=conv_id,
+            call_sid=call_sid,
+            digit=dtmf_msg.digit,
+            session=session,
+        )
+        try:
+            await handler(event)
+        except Exception as e:
+            # Log only the exception type: its message and traceback can carry
+            # the digit (e.g. `ValueError(event.digit)`). `on_error` still gets
+            # the original exception.
+            self.logger.error(
+                "Error in DTMF callback",
+                conversation_id=conv_id,
+                call_sid=call_sid,
+                error_type=type(e).__name__,
+            )
+            await self.channel.tac.trigger_error(
+                e,
+                {
+                    "conversation_id": conv_id,
+                    "channel": self.channel.get_channel_name(),
+                    "call_sid": call_sid,
+                },
+            )
 
     async def send_response(
         self,

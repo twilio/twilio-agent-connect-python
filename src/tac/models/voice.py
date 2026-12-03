@@ -1,10 +1,12 @@
 """Pydantic models for Twilio ConversationRelay Voice WebSocket messages."""
 
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, ClassVar, Literal, TypeVar
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
 from tac._deprecation import resolve_deprecated_alias
+from tac.models.session import ConversationSession
 
 # Twilio uses the same four-value enum for several attributes that control
 # what caller input (DTMF, speech, both, neither) triggers a given behavior.
@@ -99,8 +101,37 @@ class InterruptMessage(BaseModel):
     model_config = {"populate_by_name": True}
 
 
+class DtmfMessage(BaseModel):
+    """
+    DTMF message sent when the caller presses a key.
+
+    Only sent when `dtmf_detection` is enabled on `<ConversationRelay>`, and one
+    message per keypress: Twilio never batches digits.
+    """
+
+    type: Literal["dtmf"] = "dtmf"
+    digit: str = Field(..., description="The key pressed: `0`-`9`, `*`, `#`, or `A`-`D`.")
+
+    model_config = {"populate_by_name": True}
+
+
 # Discriminated union of all voice message types
-VoiceMessage = SetupMessage | PromptMessage | InterruptMessage
+VoiceMessage = SetupMessage | PromptMessage | InterruptMessage | DtmfMessage
+
+
+@dataclass(frozen=True)
+class DtmfEvent:
+    """One ConversationRelay keypress, as delivered to a `DtmfHandler`."""
+
+    conversation_id: str | None
+    """`None` only when the keypress has no conversation: ConversationRelay's
+    `setup` carried no `callSid`, or an orchestrated-mode lookup failed."""
+    call_sid: str | None
+    """`None` only when ConversationRelay's `setup` message carried no `callSid`."""
+    digit: str
+    """The key pressed: `0`-`9`, `*`, `#`, or `A`-`D`."""
+    session: ConversationSession | None
+    """Present whenever `conversation_id` is."""
 
 
 class ConversationRelayCallbackPayload(BaseModel):
