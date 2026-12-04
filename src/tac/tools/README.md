@@ -141,7 +141,7 @@ result = await memory_tool(query="user preferences about food")
 
 ### Knowledge Tool
 
-Search a knowledge base via Twilio Conversation Memory:
+Search a Twilio Knowledge Base via the Knowledge API:
 
 ```python
 from tac.tools.knowledge import create_knowledge_tool
@@ -157,6 +157,8 @@ knowledge_tool = await create_knowledge_tool(
 # LLM only sees: search_product_faq(query: str)
 results = await knowledge_tool(query="What is the return policy?")
 ```
+
+Results are a list of `KnowledgeChunkResult`. When the tool runs in the OpenAI Agents SDK (`to_openai_agents_sdk_tool()`) or a Media Streams provider, they reach the model as JSON with API field names (`content`, `knowledgeId`, `createdAt`, `score`), leaving out unset fields. See `getting_started/examples/features/knowledge.py` for a complete example.
 
 ### Handoff Tool
 

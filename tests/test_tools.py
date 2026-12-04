@@ -125,6 +125,54 @@ class TestTACTool:
         result_json = await sdk_tool.on_invoke_tool(None, '{"x": "hello"}')
         assert json.loads(result_json) == {"echo": "hello"}
 
+    @pytest.mark.asyncio
+    async def test_to_openai_agents_sdk_tool_serializes_pydantic_results(self):
+        """The knowledge tool returns pydantic models; on_invoke must JSON-encode them.
+
+        Fields use API names, and unset ones are left out, as in the memory tool.
+        """
+        mock_knowledge_client = MagicMock(spec=KnowledgeClient)
+        mock_knowledge_client.search_knowledge_base = AsyncMock(
+            return_value=[
+                KnowledgeChunkResult(
+                    content="Returns are accepted within 30 days.",
+                    knowledge_id="know_knowledge_00000000000000000000000000",
+                    created_at="2024-01-15T10:30:00Z",
+                    score=0.92,
+                ),
+                KnowledgeChunkResult(
+                    content="Exchanges are free.",
+                    knowledge_id="know_knowledge_00000000000000000000000002",
+                    created_at="2024-01-16T10:30:00Z",
+                ),
+            ]
+        )
+
+        tool = await create_knowledge_tool(
+            mock_knowledge_client,
+            "know_knowledgebase_00000000000000000000000000",
+            name="search_product_faq",
+            description="Frequently asked questions about products",
+        )
+        sdk_tool = tool.to_openai_agents_sdk_tool()
+
+        result_json = await sdk_tool.on_invoke_tool(None, '{"query": "return policy"}')
+
+        assert json.loads(result_json) == [
+            {
+                "content": "Returns are accepted within 30 days.",
+                "knowledgeId": "know_knowledge_00000000000000000000000000",
+                "createdAt": "2024-01-15T10:30:00Z",
+                "score": 0.92,
+            },
+            # No score: left out, not sent as null.
+            {
+                "content": "Exchanges are free.",
+                "knowledgeId": "know_knowledge_00000000000000000000000002",
+                "createdAt": "2024-01-16T10:30:00Z",
+            },
+        ]
+
     def test_to_json(self):
         """Test conversion to JSON string."""
 

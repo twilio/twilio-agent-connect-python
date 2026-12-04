@@ -57,6 +57,7 @@ Production-ready examples integrating TAC with partner SDKs:
 
 - **`voice_streaming.py`**: Stream LLM responses token-by-token for ~40-50% faster time-to-first-audio
 - **`handoff.py`**: Hand the conversation off to a human agent via a Twilio Studio Flow (works on voice and SMS)
+- **`knowledge.py`**: Answer questions by searching a Twilio Knowledge Base with the knowledge tool (works on voice and SMS)
 - **`rcs.py`**: RCS (Rich Communication Services) channel with automatic memory retrieval
 - **`whatsapp.py`**: WhatsApp channel with automatic memory retrieval
 - **`outbound.py`**: Agent-initiated outbound conversations via SMS, RCS, WhatsApp, or Voice channels
@@ -96,6 +97,7 @@ uv run getting_started/examples/partners/aws_bedrock_agentcore.py
 uv run getting_started/examples/partners/aws_strands.py
 uv run getting_started/examples/features/voice_streaming.py
 uv run getting_started/examples/features/handoff.py
+uv run getting_started/examples/features/knowledge.py
 uv run getting_started/examples/features/relay_only.py
 ```
 
@@ -138,6 +140,7 @@ See `examples/.env.example` for all available configuration options. Key variabl
 
 ### Optional (Channel-Specific)
 - `TWILIO_STUDIO_HANDOFF_FLOW_SID`: Studio Flow SID used by `create_studio_handoff_tool` (required for `features/handoff.py`)
+- `TWILIO_KNOWLEDGE_BASE_ID`: ID of an ACTIVE Twilio Knowledge Base (`know_knowledgebase_...`), searched by the knowledge tool (required for `features/knowledge.py`)
 - `TWILIO_RCS_SENDER_ID`: RCS Sender ID (required for `features/rcs.py`, or set `TWILIO_RCS_SENDER_IDS` instead)
 - `TWILIO_RCS_SENDER_IDS`: For multiple RCS senders, set this comma-separated list instead of `TWILIO_RCS_SENDER_ID`. The first sender is the default sender for outbound
 - `TWILIO_WHATSAPP_NUMBER`: WhatsApp-enabled phone number in format `whatsapp:+1234567890` (required for `features/whatsapp.py`, or set `TWILIO_WHATSAPP_NUMBERS` instead)
