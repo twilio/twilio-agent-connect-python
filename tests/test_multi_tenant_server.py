@@ -198,6 +198,19 @@ class TestInboundCallTwiml:
         assert response.status_code == 403
 
     @pytest.mark.asyncio
+    async def test_rejects_a_host_header_that_is_not_a_valid_url_host(self) -> None:
+        server = make_server(Tenants(make_tac(SID_A)))
+        params = call_params(SID_A)
+        headers = {
+            "content-type": "application/x-www-form-urlencoded",
+            "X-Twilio-Signature": form_signature(TOKEN_A, f"{BASE}/twiml", params),
+            "X-Forwarded-Host": "example.com:99999",
+        }
+        async with AsyncClient(transport=ASGITransport(app=server.app), base_url=BASE) as client:
+            response = await client.post("/twiml", content=urlencode(params), headers=headers)
+        assert response.status_code == 403
+
+    @pytest.mark.asyncio
     async def test_answers_an_unknown_account_exactly_like_a_bad_signature(self) -> None:
         server = make_server(Tenants(make_tac(SID_A)))
         unknown = await post_form(server, "/twiml", call_params(SID_UNKNOWN), TOKEN_A)
@@ -621,6 +634,17 @@ class TestWebSocket:
         server = make_server(Tenants(make_tac(SID_A)))
         with pytest.raises(WebSocketDisconnect) as closed:
             with self._connect(server, SID_A, None):
+                pass
+        assert closed.value.code == 1008
+
+    def test_rejects_a_host_header_that_is_not_a_valid_url_host(self) -> None:
+        server = make_server(Tenants(make_tac(SID_A)))
+        signature = ws_signature(TOKEN_A, "ws://testserver/ws", {"accountSid": SID_A})
+        headers = {"x-twilio-signature": signature, "x-forwarded-host": "example.com:99999"}
+        with pytest.raises(WebSocketDisconnect) as closed:
+            with TestClient(server.app).websocket_connect(
+                f"/ws?accountSid={SID_A}", headers=headers
+            ):
                 pass
         assert closed.value.code == 1008
 
