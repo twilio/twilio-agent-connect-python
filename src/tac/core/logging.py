@@ -4,6 +4,7 @@ import json
 import logging
 import re
 import sys
+import warnings
 from typing import Any
 
 # Standard logging attributes that should not be included in structured output
@@ -31,6 +32,83 @@ _RESERVED_LOG_ATTRS = {
     "stack_info",
     "taskName",
 }
+
+
+LOG_LEVEL_NAMES: tuple[str, ...] = ("DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
+"""Canonical log level names TAC accepts, lowest to highest."""
+
+_LOG_LEVELS: dict[str, int] = {
+    "DEBUG": logging.DEBUG,
+    "INFO": logging.INFO,
+    "WARNING": logging.WARNING,
+    "ERROR": logging.ERROR,
+    "CRITICAL": logging.CRITICAL,
+}
+_LOG_LEVEL_ALIASES: dict[str, str] = {
+    **{name: name for name in LOG_LEVEL_NAMES},
+    "WARN": "WARNING",
+    "FATAL": "CRITICAL",
+}
+_VALID_LOG_LEVELS_TEXT = ", ".join(LOG_LEVEL_NAMES) + " (aliases: WARN, FATAL)"
+
+
+class InvalidLogLevelWarning(UserWarning):
+    """Warns that `TWILIO_LOG_LEVEL` holds an unrecognized level, so TAC logs at `INFO`."""
+
+
+_warned_env_log_levels: set[str] = set()
+
+
+def normalize_log_level(value: str) -> str:
+    """Return the canonical name of a log level, or raise `ValueError`.
+
+    Matching ignores case and surrounding whitespace. `WARN` and `FATAL` are
+    accepted as aliases of `WARNING` and `CRITICAL`. `NOTSET` and anything else
+    are rejected.
+
+    Args:
+        value: A level name, such as `"debug"` or `" WARN "`.
+
+    Returns:
+        One of `LOG_LEVEL_NAMES`.
+
+    Raises:
+        ValueError: If `value` is not a recognized level name.
+    """
+    name = _LOG_LEVEL_ALIASES.get(value.strip().upper())
+    if name is None:
+        raise ValueError(f"Invalid log level {value!r}. Valid levels: {_VALID_LOG_LEVELS_TEXT}.")
+    return name
+
+
+def log_level_from_env(raw: str | None, env_var: str = "TWILIO_LOG_LEVEL") -> str:
+    """Resolve a log level read from the environment, never raising.
+
+    An unset, empty or whitespace-only value means `INFO`. An unrecognized value
+    also means `INFO`, and emits one `InvalidLogLevelWarning` per distinct value
+    per process, naming the variable, the value and the valid levels.
+
+    Args:
+        raw: The variable's value, or `None` when it is unset.
+        env_var: The variable's name, for the warning.
+
+    Returns:
+        One of `LOG_LEVEL_NAMES`.
+    """
+    if raw is None or not raw.strip():
+        return "INFO"
+    try:
+        return normalize_log_level(raw)
+    except ValueError:
+        if raw not in _warned_env_log_levels:
+            _warned_env_log_levels.add(raw)
+            warnings.warn(
+                f"{env_var}={raw!r} is not a valid log level; using INFO. "
+                f"Valid levels: {_VALID_LOG_LEVELS_TEXT}.",
+                InvalidLogLevelWarning,
+                stacklevel=3,
+            )
+        return "INFO"
 
 
 _PHONE_RE = re.compile(
@@ -230,20 +308,25 @@ def setup_logging(log_level: str = "INFO", log_format: str = "json") -> logging.
     Configure structured logging for TAC framework.
 
     Args:
-        log_level: Logging level (DEBUG, INFO, WARNING, ERROR, CRITICAL)
+        log_level: Logging level (DEBUG, INFO, WARNING, ERROR, CRITICAL; case-insensitive,
+            with WARN and FATAL as aliases)
         log_format: Log format - 'json' for structured logs, 'console' for human-readable
 
     Returns:
         Configured logger instance
+
+    Raises:
+        ValueError: If `log_level` is not a recognized level name.
     """
+    # Validate before touching handlers, so a bad level leaves logging as it was
+    numeric_level = _LOG_LEVELS[normalize_log_level(log_level)]
+
     # Get the root logger for TAC
     logger = logging.getLogger("tac")
 
     # Clear any existing handlers to avoid duplicates
     logger.handlers.clear()
 
-    # Set log level
-    numeric_level = getattr(logging, log_level.upper(), logging.INFO)
     logger.setLevel(numeric_level)
 
     # Create handler and formatter based on format preference
