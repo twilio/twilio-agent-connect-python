@@ -99,6 +99,7 @@ uv run getting_started/examples/features/voice_streaming.py
 uv run getting_started/examples/features/handoff.py
 uv run getting_started/examples/features/knowledge.py
 uv run getting_started/examples/features/relay_only.py
+uv run getting_started/examples/features/multi_tenant/app.py
 ```
 
 ### Expose Your Server

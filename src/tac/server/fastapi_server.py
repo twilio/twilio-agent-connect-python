@@ -10,13 +10,16 @@ Requires: pip install "twilio-agent-connect[server]"
 from __future__ import annotations
 
 import asyncio
+import inspect
+import json
+import re
 from collections.abc import Awaitable, Callable
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, TypeAlias
 
 from tac.channels.base import BaseChannel
 from tac.channels.websocket_protocol import WebSocketDisconnectError
-from tac.core.config import CALL_EVENT_KINDS
-from tac.core.logging import get_logger
+from tac.core.config import CALL_EVENT_KINDS, TACConfig
+from tac.core.logging import get_logger, log_context
 from tac.core.tac import TAC
 from tac.models.voice import TwiMLRequest
 from tac.server.config import TACServerConfig
@@ -29,10 +32,14 @@ try:
     import uvicorn
     from fastapi import Depends, FastAPI, Request, WebSocket, WebSocketDisconnect
     from fastapi.responses import JSONResponse, Response
+    from twilio.request_validator import RequestValidator
 
     from tac.server.signature_validation import (
+        _build_websocket_url_and_params,
         build_http_signature_dependency,
         build_websocket_signature_dependency,
+        signature_matches,
+        validate_twilio_webhook,
     )
 except ImportError as e:
     raise ImportError(
@@ -41,6 +48,15 @@ except ImportError as e:
     ) from e
 
 logger = get_logger(__name__)
+
+GetTAC: TypeAlias = Callable[[str], "Awaitable[TAC | None] | TAC | None"]
+"""Returns the TAC for an Account SID, or `None` when the account is not a tenant."""
+
+_ACCOUNT_SID_PATTERN = re.compile(r"^AC[0-9a-fA-F]{32}$")
+_VOICE_PATH_FIELDS = ("voice_websocket_path", "voice_action_path", "voice_call_event_path")
+_FORBIDDEN_BODY = {"detail": "Invalid Twilio signature"}
+_UNAVAILABLE = "unavailable"
+_WRONG_ACCOUNT = "wrong-account"
 
 
 class FastAPIWebSocketAdapter:
@@ -104,16 +120,88 @@ class TACFastAPIServer:
 
     def __init__(
         self,
-        tac: TAC,
+        tac: TAC | None = None,
         voice_channel: VoiceChannel | None = None,
         messaging_channels: list[MessagingChannel] | None = None,
         config: TACServerConfig | None = None,
         app: FastAPI | None = None,
+        *,
+        get_tac: GetTAC | None = None,
+        voice_websocket_path: str | None = None,
+        voice_action_path: str | None = None,
+        voice_call_event_path: str | None = None,
     ) -> None:
+        """Create the server for one TAC, or for many with `get_tac`.
+
+        Args:
+            tac: The TAC to serve (single-tenant mode).
+            voice_channel: Voice channel to serve (single-tenant mode).
+            messaging_channels: Messaging channels to serve (single-tenant mode).
+            config: Server config; read from the environment when omitted.
+            app: FastAPI app to register routes on; a new one when omitted.
+            get_tac: Multi-tenant mode, in place of `tac`: returns the TAC for an
+                Account SID, or `None` for an account that is not a tenant. Sync or
+                async. Each TAC must have its channels registered
+                (`TAC.register_channel`) and `account_sid_in_callback_urls` on;
+                `create_tac_instance_cache` builds one that does both.
+            voice_websocket_path: Multi-tenant voice WebSocket path, shared by every
+                tenant. Defaults to `TACConfig`'s default.
+            voice_action_path: Multi-tenant ConversationRelay action path.
+            voice_call_event_path: Multi-tenant base path for call events.
+
+        Raises:
+            ValueError: Neither or both of `tac` and `get_tac` given, channels or
+                voice paths passed in the wrong mode, or an invalid voice path.
+            TypeError: `get_tac` is not callable.
+        """
+        if (tac is None) == (get_tac is None):
+            raise ValueError("TACFastAPIServer takes exactly one of tac and get_tac.")
+
         self.tac = tac
         self.config = config or TACServerConfig.from_env()
+        self.get_tac = get_tac
+        self._warned_untagged: set[str] = set()
+        self._background_tasks: set[asyncio.Task[None]] = set()
+
+        voice_paths = {
+            "voice_websocket_path": voice_websocket_path,
+            "voice_action_path": voice_action_path,
+            "voice_call_event_path": voice_call_event_path,
+        }
+
+        if get_tac is not None:
+            if not callable(get_tac):
+                raise TypeError("get_tac must be callable.")
+            if voice_channel is not None or messaging_channels is not None:
+                raise ValueError(
+                    "voice_channel and messaging_channels are not taken with get_tac: "
+                    "register channels on each tenant's TAC with TAC.register_channel()."
+                )
+            self.voice_channel: VoiceChannel | None = None
+            self.messaging_channels: list[MessagingChannel] = []
+            self.webhook_channels: list[BaseChannel] = []
+            self.voice_paths: dict[str, str] = {
+                field: value if value is not None else str(TACConfig.model_fields[field].default)
+                for field, value in voice_paths.items()
+            }
+            for field, path in self.voice_paths.items():
+                if not path.startswith("/"):
+                    raise ValueError(f"{field} must start with '/', got {path!r}.")
+            self._validate_call_event_paths(
+                self.voice_paths["voice_call_event_path"], self.voice_paths["voice_action_path"]
+            )
+            self.app: FastAPI = app if app is not None else FastAPI(title="TAC Server")
+            self._register_multi_tenant_routes(self.app)
+            return
+
+        assert tac is not None
+        if any(value is not None for value in voice_paths.values()):
+            raise ValueError(
+                "voice_websocket_path, voice_action_path and voice_call_event_path are "
+                "multi-tenant options: in single-tenant mode, set them on TACConfig."
+            )
         self.voice_channel = voice_channel
-        self.messaging_channels: list[MessagingChannel] = messaging_channels or []
+        self.messaging_channels = messaging_channels or []
 
         if any(channel is None for channel in self.messaging_channels):
             raise TypeError(
@@ -122,18 +210,18 @@ class TACFastAPIServer:
             )
 
         if self.voice_channel is not None:
-            self._validate_voice_url_config()
+            self._validate_voice_url_config(tac)
 
         # Gather all channels that need webhook processing
-        self.webhook_channels: list[BaseChannel] = []
+        self.webhook_channels = []
         if self.voice_channel:
             self.webhook_channels.append(self.voice_channel)
         self.webhook_channels.extend(self.messaging_channels)
 
-        self.app: FastAPI = app if app is not None else FastAPI(title="TAC Server")
-        self._register_routes(self.app)
+        self.app = app if app is not None else FastAPI(title="TAC Server")
+        self._register_routes(self.app, tac)
 
-    def _validate_voice_url_config(self) -> None:
+    def _validate_voice_url_config(self, tac: TAC) -> None:
         """Fail fast at server construction on voice URL misconfiguration.
 
         Without these checks, the misconfiguration would only surface on the
@@ -145,34 +233,33 @@ class TACFastAPIServer:
         directly still get the runtime ``ValueError`` on first request — we
         can't know what URL plumbing they're doing outside this server.
         """
-        assert self.voice_channel is not None  # checked by caller
-        if not self.tac.config.voice_callback_domain:
+        if not tac.config.voice_callback_domain:
             raise ValueError(
                 "Voice channel is configured but TACConfig.voice_public_domain is "
                 "not set. Set it directly or via the TWILIO_VOICE_PUBLIC_DOMAIN env var. "
                 "(TACConfig.instance_public_domain also satisfies this, if each replica "
                 "is directly addressable.)"
             )
-        self._validate_call_event_paths()
+        if not tac.config.voice_call_event_path.startswith("/"):
+            raise ValueError(
+                "voice_call_event_path must start with '/', "
+                f"got {tac.config.voice_call_event_path!r}."
+            )
+        self._validate_call_event_paths(
+            tac.config.voice_call_event_path, tac.config.voice_action_path
+        )
 
-    def _validate_call_event_paths(self) -> None:
-        """Validate ``voice_call_event_path``, the one path that isn't literal.
+    def _validate_call_event_paths(self, call_event_path: str, action_path: str) -> None:
+        """Check the call-event sub-paths against the other TAC routes.
 
         Every other TAC path registers as configured, so a bad value is visible.
-        This one expands into three sub-paths, hiding two mistakes: a missing
-        leading slash (``"hooks/calls"`` → ``https://example.comhooks/...``), and
-        a sub-path colliding with another route while the base looks unrelated
-        (base ``/hooks`` vs ``twiml_path="/hooks/status"``).
+        This one expands into three sub-paths, which can collide with another
+        route while the base looks unrelated (base ``/hooks`` vs
+        ``twiml_path="/hooks/status"``).
         """
-        cfg = self.tac.config
-        if not cfg.voice_call_event_path.startswith("/"):
-            raise ValueError(
-                f"voice_call_event_path must start with '/', got {cfg.voice_call_event_path!r}."
-            )
-
         others = {
             self.config.twiml_path.rstrip("/"): "TACServerConfig.twiml_path",
-            cfg.voice_action_path.rstrip("/"): "voice_action_path",
+            action_path.rstrip("/"): "voice_action_path",
             self.config.conversation_webhook_path.rstrip(
                 "/"
             ): "TACServerConfig.conversation_webhook_path",
@@ -183,7 +270,7 @@ class TACFastAPIServer:
             )
 
         for kind in CALL_EVENT_KINDS:
-            path = cfg.call_event_path(kind)
+            path = f"{call_event_path.rstrip('/')}/{kind}"
             clash = others.get(path.rstrip("/"))
             if clash is not None:
                 raise ValueError(
@@ -192,11 +279,11 @@ class TACFastAPIServer:
                     "reach the wrong handler."
                 )
 
-    def _register_routes(self, app: FastAPI) -> None:
+    def _register_routes(self, app: FastAPI, tac: TAC) -> None:
         """Register TAC routes (conversation webhook, voice, CI) onto the given FastAPI app."""
         config = self.config
-        http_sig = build_http_signature_dependency(self.tac.config.auth_token)
-        ws_sig = build_websocket_signature_dependency(self.tac.config.auth_token)
+        http_sig = build_http_signature_dependency(tac.config.auth_token)
+        ws_sig = build_websocket_signature_dependency(tac.config.auth_token)
 
         if self.webhook_channels:
             channels = self.webhook_channels
@@ -262,14 +349,14 @@ class TACFastAPIServer:
                 twiml = await vc.handle_incoming_call(twiml_request=twiml_request)
                 return Response(content=twiml, media_type="application/xml")
 
-            @app.websocket(self.tac.config.voice_websocket_path)
+            @app.websocket(tac.config.voice_websocket_path)
             async def websocket_endpoint(websocket: WebSocket, _: None = Depends(ws_sig)) -> None:
                 """Handle voice WebSocket connections."""
                 adapter = FastAPIWebSocketAdapter(websocket)
                 await vc.handle_websocket(adapter)
 
             @app.post(
-                self.tac.config.voice_action_path,
+                tac.config.voice_action_path,
                 dependencies=[Depends(http_sig)],
             )
             async def conversation_relay_callback(request: Request) -> Response:
@@ -301,7 +388,7 @@ class TACFastAPIServer:
                 return Response(content="", media_type="text/plain", status_code=200)
 
             @app.post(
-                self.tac.config.call_event_path("status"),
+                tac.config.call_event_path("status"),
                 dependencies=[Depends(http_sig)],
             )
             async def call_status_callback(request: Request) -> Response:
@@ -309,7 +396,7 @@ class TACFastAPIServer:
                 return await handle_call_event(request, vc.handle_call_status_event)
 
             @app.post(
-                self.tac.config.call_event_path("amd"),
+                tac.config.call_event_path("amd"),
                 dependencies=[Depends(http_sig)],
             )
             async def call_amd_callback(request: Request) -> Response:
@@ -317,7 +404,7 @@ class TACFastAPIServer:
                 return await handle_call_event(request, vc.handle_amd_event)
 
             @app.post(
-                self.tac.config.call_event_path("recording"),
+                tac.config.call_event_path("recording"),
                 dependencies=[Depends(http_sig)],
             )
             async def call_recording_callback(request: Request) -> Response:
@@ -325,7 +412,6 @@ class TACFastAPIServer:
                 return await handle_call_event(request, vc.handle_recording_event)
 
         if config.cintel_webhook_path is not None:
-            tac = self.tac
 
             @app.post(config.cintel_webhook_path, dependencies=[Depends(http_sig)])
             async def cintel_webhook(request: Request) -> JSONResponse:
@@ -333,6 +419,289 @@ class TACFastAPIServer:
                 payload = await request.json()
                 result = await tac.process_cintel_event(payload)
                 return JSONResponse(content=result.model_dump())
+
+    # ------------------------------------------------------------------ multi-tenant
+
+    async def _look_up_tenant(self, account_sid: str) -> TAC | None | str:
+        """The tenant's TAC, `None` for an unknown account, or `_UNAVAILABLE` /
+        `_WRONG_ACCOUNT` (logged here) when `get_tac` raised or returned another
+        account's TAC."""
+        assert self.get_tac is not None
+        try:
+            result = self.get_tac(account_sid)
+            tac = await result if inspect.isawaitable(result) else result
+        except Exception as e:
+            logger.error("get_tac failed", account_sid=account_sid, error_type=type(e).__name__)
+            return _UNAVAILABLE
+        if tac is not None and tac.config.account_sid != account_sid:
+            logger.error(
+                "get_tac returned another account's TAC",
+                account_sid=account_sid,
+                returned_account_sid=tac.config.account_sid,
+            )
+            return _WRONG_ACCOUNT
+        return tac
+
+    def _mismatched_voice_path(self, tac: TAC) -> str | None:
+        """The tenant's voice path that differs from this server's, if any.
+
+        Routes are registered at the server's paths, so a tenant minting URLs on
+        other paths would send Twilio to a 404.
+        """
+        if tac.get_channel("VOICE") is None:
+            return None
+        for field in _VOICE_PATH_FIELDS:
+            if getattr(tac.config, field) != self.voice_paths[field]:
+                return field
+        return None
+
+    def _warn_if_untagged(self, tac: TAC, account_sid: str) -> None:
+        if (
+            tac.get_channel("VOICE") is not None
+            and not tac.config.account_sid_in_callback_urls
+            and account_sid not in self._warned_untagged
+        ):
+            self._warned_untagged.add(account_sid)
+            logger.warning(
+                "Tenant TAC has account_sid_in_callback_urls off, so its voice callbacks "
+                "(WebSocket, action, call events) cannot be routed back to it",
+                account_sid=account_sid,
+            )
+
+    async def _authorize(self, request: Request) -> tuple[TAC, str] | Response:
+        """Find the request's tenant and check the signature with its auth token."""
+        body: str | dict[str, str]
+        body_sid: str | None = None
+        if "application/x-www-form-urlencoded" in request.headers.get("content-type", ""):
+            form = await request.form()
+            body = {k: v for k, v in form.items() if isinstance(v, str)}
+            body_sid = body.get("AccountSid")
+        else:
+            try:
+                body = (await request.body()).decode("utf-8")
+                payload = json.loads(body)
+            except (UnicodeDecodeError, ValueError):
+                body, payload = "", None
+            if isinstance(payload, dict):
+                data = payload.get("data")
+                candidates = [
+                    data.get("accountId") if isinstance(data, dict) else None,
+                    payload.get("accountId"),
+                ]
+                body_sid = next((c for c in candidates if isinstance(c, str)), None)
+
+        query_sid = request.query_params.get("accountSid")
+        if query_sid is not None and body_sid is not None and query_sid != body_sid:
+            logger.warning("Account SID in query and body differ", path=request.url.path)
+            return JSONResponse(content=_FORBIDDEN_BODY, status_code=403)
+        account_sid = query_sid if query_sid is not None else body_sid
+        if account_sid is None or not _ACCOUNT_SID_PATTERN.match(account_sid):
+            logger.warning("Missing or invalid Account SID", path=request.url.path)
+            return JSONResponse(
+                content={"error": "Missing or invalid Account SID"}, status_code=400
+            )
+
+        tac = await self._look_up_tenant(account_sid)
+        if tac == _UNAVAILABLE:
+            return JSONResponse(content={"error": "Service unavailable"}, status_code=503)
+        if tac == _WRONG_ACCOUNT:
+            return JSONResponse(content={"error": "Internal server error"}, status_code=500)
+        if tac is None:
+            logger.warning("Unknown account", account_sid=account_sid)
+            return JSONResponse(content=_FORBIDDEN_BODY, status_code=403)
+        assert isinstance(tac, TAC)
+        if not validate_twilio_webhook(request, tac.config.auth_token, body):
+            logger.warning("Invalid Twilio webhook signature", path=request.url.path)
+            return JSONResponse(content=_FORBIDDEN_BODY, status_code=403)
+        mismatch = self._mismatched_voice_path(tac)
+        if mismatch is not None:
+            logger.error(
+                f"Tenant TAC's {mismatch} differs from the server's", account_sid=account_sid
+            )
+            return JSONResponse(content={"error": "Internal server error"}, status_code=500)
+        self._warn_if_untagged(tac, account_sid)
+        return tac, account_sid
+
+    async def _serve(
+        self, request: Request, handler: Callable[[TAC], Awaitable[Response]]
+    ) -> Response:
+        """Authorize the request, then run `handler` with its tenant marked busy."""
+        authorized = await self._authorize(request)
+        if isinstance(authorized, Response):
+            return authorized
+        tac, account_sid = authorized
+        release = tac.track_activity()
+        try:
+            with log_context(account_sid=account_sid):
+                return await handler(tac)
+        finally:
+            release()
+
+    def _process_in_background(
+        self, tac: TAC, channel: BaseChannel, data: dict[str, Any], token: str | None
+    ) -> None:
+        """Hand a webhook to a channel without blocking the ack, keeping the tenant
+        busy until the channel finishes."""
+        release = tac.track_activity()
+
+        async def run() -> None:
+            try:
+                await channel.process_webhook(data, token)
+            except Exception as e:
+                logger.error(
+                    "Error processing webhook in channel",
+                    channel=channel.get_channel_name(),
+                    error_type=type(e).__name__,
+                )
+            finally:
+                release()
+
+        task = asyncio.create_task(run())
+        self._background_tasks.add(task)
+        task.add_done_callback(self._background_tasks.discard)
+
+    def _register_multi_tenant_routes(self, app: FastAPI) -> None:
+        """Register the TAC routes for `get_tac` mode: every route, for every tenant."""
+        config = self.config
+        paths = self.voice_paths
+
+        def voice_of(tac: TAC) -> VoiceChannel | None:
+            from tac.channels.voice import VoiceChannel
+
+            channel = tac.get_channel("VOICE")
+            return channel if isinstance(channel, VoiceChannel) else None
+
+        def no_voice() -> Response:
+            return JSONResponse(content={"error": "Voice channel not available"}, status_code=500)
+
+        async def form_dict(request: Request) -> dict[str, str]:
+            form = await request.form()
+            return {k: v for k, v in form.items() if isinstance(v, str)}
+
+        @app.post(config.conversation_webhook_path)
+        async def conversation_webhook(request: Request) -> Response:
+            """Handle a Conversation Orchestrator webhook for the tenant it names."""
+
+            async def handle(tac: TAC) -> Response:
+                webhook_data = await request.json()
+                token = request.headers.get("i-twilio-idempotency-token")
+                voice = voice_of(tac)
+                channels = ([voice] if voice else []) + [c for c in tac.channels if c is not voice]
+                for channel in channels:
+                    self._process_in_background(tac, channel, webhook_data, token)
+                return JSONResponse(content={"status": "ok"}, status_code=200)
+
+            return await self._serve(request, handle)
+
+        @app.post(config.twiml_path)
+        async def post_twiml(request: Request) -> Response:
+            """Generate TwiML for a tenant's incoming voice call."""
+
+            async def handle(tac: TAC) -> Response:
+                vc = voice_of(tac)
+                if vc is None:
+                    return no_voice()
+                twiml_request = TwiMLRequest.from_form(await form_dict(request))
+                twiml = await vc.handle_incoming_call(twiml_request=twiml_request)
+                return Response(content=twiml, media_type="application/xml")
+
+            return await self._serve(request, handle)
+
+        def form_route(
+            path: str, pick: Callable[[VoiceChannel], Callable[[dict[str, str]], Awaitable[None]]]
+        ) -> None:
+            async def route(request: Request) -> Response:
+                async def handle(tac: TAC) -> Response:
+                    vc = voice_of(tac)
+                    if vc is None:
+                        return no_voice()
+                    try:
+                        await pick(vc)(await form_dict(request))
+                    except Exception:
+                        logger.error("Failed to process voice callback", exc_info=True)
+                        return Response(content="", media_type="text/plain", status_code=400)
+                    return Response(content="", media_type="text/plain", status_code=200)
+
+                return await self._serve(request, handle)
+
+            app.add_api_route(path, route, methods=["POST"])
+
+        form_route(paths["voice_action_path"], lambda vc: vc.handle_twilio_provider_callback)
+        base = paths["voice_call_event_path"].rstrip("/")
+        form_route(f"{base}/status", lambda vc: vc.handle_call_status_event)
+        form_route(f"{base}/amd", lambda vc: vc.handle_amd_event)
+        form_route(f"{base}/recording", lambda vc: vc.handle_recording_event)
+
+        @app.websocket(paths["voice_websocket_path"])
+        async def websocket_endpoint(websocket: WebSocket) -> None:
+            """Hand a voice WebSocket to the voice channel of the tenant it names."""
+            account_sid = websocket.query_params.get("accountSid")
+            if account_sid is None or not _ACCOUNT_SID_PATTERN.match(account_sid):
+                logger.warning("WebSocket connection rejected: missing or invalid accountSid")
+                await websocket.close(code=1008, reason="Invalid request")
+                return
+            signature = websocket.headers.get("x-twilio-signature")
+            if not signature:
+                logger.warning("WebSocket connection rejected: missing signature")
+                await websocket.close(code=1008, reason="Invalid signature")
+                return
+
+            tac = await self._look_up_tenant(account_sid)
+            if tac == _UNAVAILABLE or tac == _WRONG_ACCOUNT:
+                await websocket.close(code=1011, reason="Service unavailable")
+                return
+            if tac is None:
+                logger.warning(
+                    "WebSocket connection rejected: unknown account", account_sid=account_sid
+                )
+                await websocket.close(code=1008, reason="Invalid signature")
+                return
+            assert isinstance(tac, TAC)
+
+            url, params = _build_websocket_url_and_params(websocket)
+            validator = RequestValidator(tac.config.auth_token)
+            # Twilio may sign the URL with its query folded into params, or the
+            # full URL with no params; accept either.
+            full_url = f"{url}?{websocket.url.query}"
+            if not (
+                signature_matches(validator, url, params, signature)
+                or signature_matches(validator, full_url, {}, signature)
+            ):
+                logger.warning(
+                    "WebSocket connection rejected: invalid signature", account_sid=account_sid
+                )
+                await websocket.close(code=1008, reason="Invalid signature")
+                return
+
+            vc = voice_of(tac)
+            mismatch = self._mismatched_voice_path(tac)
+            if vc is None or mismatch is not None:
+                logger.error(
+                    "WebSocket for a tenant whose voice channel is missing or misconfigured",
+                    account_sid=account_sid,
+                )
+                await websocket.close(code=1011, reason="Voice channel not available")
+                return
+            self._warn_if_untagged(tac, account_sid)
+
+            release = tac.track_activity()
+            try:
+                with log_context(account_sid=account_sid):
+                    await vc.handle_websocket(FastAPIWebSocketAdapter(websocket))
+            finally:
+                release()
+
+        if config.cintel_webhook_path is not None:
+
+            @app.post(config.cintel_webhook_path)
+            async def cintel_webhook(request: Request) -> Response:
+                """Handle a Conversation Intelligence event for the tenant it names."""
+
+                async def handle(tac: TAC) -> Response:
+                    result = await tac.process_cintel_event(await request.json())
+                    return JSONResponse(content=result.model_dump())
+
+                return await self._serve(request, handle)
 
     def start(self) -> None:
         """Start uvicorn serving ``self.app``."""
