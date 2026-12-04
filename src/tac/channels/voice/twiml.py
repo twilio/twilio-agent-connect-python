@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Container
-from typing import Any
+from typing import Any, ClassVar
 
 from pydantic import BaseModel
 
@@ -12,6 +12,10 @@ from tac.core.config import TACConfig
 
 class TwiMLBuilderBase:
     """Common construction and option-layering helpers for a provider's TwiML builder."""
+
+    #: Whether the provider's WebSocket URL may carry a query string, and so
+    #: be tagged with the Account SID.
+    _websocket_url_takes_query: ClassVar[bool] = True
 
     def __init__(self, tac_config: TACConfig, channel_config: Any) -> None:
         self.tac_config = tac_config
@@ -42,4 +46,7 @@ class TwiMLBuilderBase:
         domain = self.tac_config.voice_callback_domain
         if not domain:
             return None
-        return f"wss://{domain}{self.tac_config.voice_websocket_path}"
+        url = f"wss://{domain}{self.tac_config.voice_websocket_path}"
+        if self._websocket_url_takes_query:
+            url = self.tac_config.tag_callback_url(url)
+        return url
