@@ -38,6 +38,7 @@ try:
         _build_websocket_url_and_params,
         build_http_signature_dependency,
         build_websocket_signature_dependency,
+        signature_matches,
         validate_twilio_webhook,
     )
 except ImportError as e:
@@ -663,8 +664,8 @@ class TACFastAPIServer:
             # full URL with no params; accept either.
             full_url = f"{url}?{websocket.url.query}"
             if not (
-                validator.validate(url, params, signature)
-                or validator.validate(full_url, {}, signature)
+                signature_matches(validator, url, params, signature)
+                or signature_matches(validator, full_url, {}, signature)
             ):
                 logger.warning(
                     "WebSocket connection rejected: invalid signature", account_sid=account_sid
