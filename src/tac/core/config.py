@@ -3,6 +3,7 @@
 import os
 import re
 from typing import Literal, get_args
+from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
@@ -385,6 +386,17 @@ class TACConfig(BaseModel):
         "event. Same role as voice_action_path.",
     )
 
+    account_sid_in_callback_urls: bool = Field(
+        default=False,
+        description="Add `accountSid=<account_sid>` to the callback URLs TAC mints: the "
+        "ConversationRelay WebSocket and `<Connect action>` URLs and the status/AMD/recording "
+        "callbacks. A multi-tenant `TACFastAPIServer` reads it to route requests that carry no "
+        "Account SID in the body, such as the WebSocket upgrade. "
+        "`create_tac_instance_cache()` turns it on. Media Streams `<Stream>` URLs are never "
+        "tagged, because Twilio rejects a query string there, and URLs the app supplies are "
+        "left as they are.",
+    )
+
     @property
     def voice_callback_domain(self) -> str | None:
         """Host Twilio should reach for a call in progress.
@@ -406,7 +418,16 @@ class TACConfig(BaseModel):
         domain = self.voice_callback_domain
         if not domain:
             return None
-        return f"https://{domain}{self.call_event_path(kind)}"
+        return self.tag_callback_url(f"https://{domain}{self.call_event_path(kind)}")
+
+    def tag_callback_url(self, url: str) -> str:
+        """`url` with `accountSid` added when `account_sid_in_callback_urls` is on."""
+        if not self.account_sid_in_callback_urls:
+            return url
+        parts = urlsplit(url)
+        query = [(k, v) for k, v in parse_qsl(parts.query) if k != "accountSid"]
+        query.append(("accountSid", self.account_sid))
+        return urlunsplit(parts._replace(query=urlencode(query)))
 
     @field_validator("voice_public_domain", "instance_public_domain", mode="before")
     @classmethod

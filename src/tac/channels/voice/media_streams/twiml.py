@@ -81,6 +81,8 @@ class TwiMLBuilderMediaStreams(TwiMLBuilderBase):
     """
 
     channel_config: MediaStreamsProviderConfig
+    # Twilio rejects a <Stream> URL with a query string.
+    _websocket_url_takes_query = False
 
     def build(
         self,

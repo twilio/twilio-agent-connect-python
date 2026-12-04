@@ -4,7 +4,29 @@ import json
 import logging
 import re
 import sys
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
+from contextvars import ContextVar
+from types import MappingProxyType
 from typing import Any
+
+# Fields added to every ContextLogger record in the current context, e.g. the
+# tenant's account_sid while a multi-tenant server handles its request. Tasks
+# created inside the context inherit it.
+_log_context: ContextVar[Mapping[str, Any]] = ContextVar(
+    "tac_log_context", default=MappingProxyType({})
+)
+
+
+@contextmanager
+def log_context(**fields: Any) -> Iterator[None]:
+    """Add `fields` to every TAC log record emitted inside the block."""
+    token = _log_context.set({**_log_context.get(), **fields})
+    try:
+        yield
+    finally:
+        _log_context.reset(token)
+
 
 # Standard logging attributes that should not be included in structured output
 _RESERVED_LOG_ATTRS = {
@@ -142,7 +164,7 @@ class ContextLogger:
             exc_info: Include exception info
             **extra: Additional fields to log
         """
-        merged_extra = {**self.context, **extra}
+        merged_extra = {**_log_context.get(), **self.context, **extra}
         self.logger.log(level, msg, extra=merged_extra, exc_info=exc_info)
 
     def debug(self, msg: str, **extra: Any) -> None:
