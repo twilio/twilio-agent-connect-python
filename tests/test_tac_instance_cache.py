@@ -119,22 +119,26 @@ class TestBuilding:
     @pytest.mark.asyncio
     async def test_turns_on_account_sid_tagging(self, clock: Any) -> None:
         cache, _, _ = make_cache()
-        assert (await get(cache, SID_A)).config.account_sid_in_callback_urls is True
+        tac = await get(cache, SID_A)
+        assert tac.config.tag_callback_url("wss://agents.example.com/ws") == (
+            f"wss://agents.example.com/ws?accountSid={SID_A}"
+        )
         await cache.shutdown()
 
     @pytest.mark.asyncio
     async def test_accepts_a_tac_config_instance(self, clock: Any) -> None:
+        app_config = TACConfig(account_sid=SID_A, **base_config())
+
         async def resolve(sid: str) -> TACConfigurationResult[None]:
-            return TACConfigurationResult(
-                config=TACConfig(account_sid=sid, **base_config()), context=None
-            )
+            return TACConfigurationResult(config=app_config, context=None)
 
         cache = create_tac_instance_cache(
             get_tac_configuration_for_account_sid=resolve,
             configure_tac_instance=lambda tac, sid, ctx: None,
         )
         tac = await get(cache, SID_A)
-        assert tac.config.account_sid_in_callback_urls is True
+        assert "accountSid=" in tac.config.tag_callback_url("wss://agents.example.com/ws")
+        assert "accountSid=" not in app_config.tag_callback_url("wss://agents.example.com/ws")
         await cache.shutdown()
 
     @pytest.mark.asyncio

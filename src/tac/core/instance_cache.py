@@ -231,6 +231,7 @@ class TACInstanceCache(Generic[ContextT]):
         # TAC's constructor fetches the Conversation Orchestrator configuration
         # with a blocking request, so it runs off the event loop.
         tac = await asyncio.to_thread(TAC, self._tenant_config(account_sid, config))
+        tac._enable_account_sid_in_callback_urls()
 
         configured = self._configure(tac, account_sid, context)  # type: ignore[arg-type]
         if inspect.isawaitable(configured):
@@ -253,8 +254,9 @@ class TACInstanceCache(Generic[ContextT]):
         if named is not None and named != account_sid:
             raise ValueError("Resolver returned a config for another account")
         if isinstance(config, TACConfig):
-            return config.model_copy(update={"account_sid_in_callback_urls": True})
-        return {**config, "account_sid": account_sid, "account_sid_in_callback_urls": True}
+            # A copy, so turning on URL tagging can't change the app's instance.
+            return config.model_copy()
+        return {**config, "account_sid": account_sid}
 
     def _check_open(self) -> None:
         if self._closed:
@@ -389,7 +391,7 @@ def create_tac_instance_cache(
             the account raise while it waits.
         sweep_interval_seconds: How often to look for idle TACs.
 
-    Every TAC is built with `account_sid_in_callback_urls` on, and its log
+    Every TAC it builds tags its callback URLs with `accountSid`, and its log
     records during the build carry `account_sid`.
     """
     return TACInstanceCache(
