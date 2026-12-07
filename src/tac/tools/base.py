@@ -370,28 +370,32 @@ def encode_tool_result(result: object) -> str:
     return json.dumps(to_jsonable_python(result, by_alias=True, exclude_none=True))
 
 
-def _find_injected_annotation(param_type: object) -> object | None:
+def _injected_base_type(param_type: object) -> object | None:
     """
-    Return the Annotated[T, InjectedToolArg] annotation within a type hint, if any.
+    Return the type to validate an injected value against, or None if not injected.
 
-    Python 3.10's get_type_hints wraps a parameter defaulting to None in
-    Optional[...], which hides the Annotated marker one level down.
+    For Annotated[T, InjectedToolArg] this is T. When the marker sits inside a union,
+    the other arms are kept, so `Annotated[str, InjectedToolArg] | None` yields
+    `str | None`. Python 3.10's get_type_hints wraps a parameter defaulting to None
+    in Optional[...], which hides the marker one level down.
     """
     origin: object = get_origin(param_type)
 
     if origin is Annotated:
-        for arg in get_args(param_type)[1:]:
+        args: tuple[object, ...] = get_args(param_type)
+        for arg in args[1:]:
             if arg is InjectedToolArg or isinstance(arg, InjectedToolArg):
-                return param_type
+                return args[0]
             if isinstance(arg, type) and issubclass(arg, InjectedToolArg):
-                return param_type
+                return args[0]
         return None
 
     if origin is Union or origin is UnionType:
-        for arm in get_args(param_type):
-            found = _find_injected_annotation(arm)
-            if found is not None:
-                return found
+        arms = get_args(param_type)
+        for index, arm in enumerate(arms):
+            base = _injected_base_type(arm)
+            if base is not None:
+                return Union[(*arms[:index], base, *arms[index + 1 :])]  # noqa: UP007
 
     return None
 
@@ -406,7 +410,7 @@ def _is_injected_arg_type(param_type: object) -> bool:
     Returns:
         True if the parameter should be injected at runtime
     """
-    return _find_injected_annotation(param_type) is not None
+    return _injected_base_type(param_type) is not None
 
 
 def _extract_injected_param_types(
@@ -430,10 +434,9 @@ def _extract_injected_param_types(
         if param_name == "self":
             continue
 
-        annotation = _find_injected_annotation(type_hints.get(param_name, str))
-        if annotation is not None:
-            # The base type of Annotated[T, InjectedToolArg] keeps generics like list[str].
-            injected_types[param_name] = get_args(annotation)[0]
+        base_type = _injected_base_type(type_hints.get(param_name, str))
+        if base_type is not None:
+            injected_types[param_name] = base_type
 
     return injected_types
 
