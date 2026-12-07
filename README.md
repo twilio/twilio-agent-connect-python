@@ -162,6 +162,34 @@ TACFastAPIServer(tac=tac, voice_channel=voice_channel, messaging_channels=[sms_c
 
 For configuration details and environment variables, see the [getting started guide](https://github.com/twilio/twilio-agent-connect-python/blob/main/getting_started/README.md).
 
+### Multi-Tenant
+
+To serve several Twilio accounts from one server, give `TACFastAPIServer` a `get_tac` function instead of a TAC. `create_tac_instance_cache` builds one that creates each tenant's TAC on first use and evicts idle ones:
+
+```python
+from tac import TAC, TACConfigurationResult, create_tac_instance_cache
+from tac.channels.sms import SMSChannel
+from tac.server import TACFastAPIServer
+
+async def lookup(account_sid: str) -> TACConfigurationResult | None:
+    tenant = await db.tenants.get(account_sid)  # your tenant store
+    if tenant is None:
+        return None  # not a tenant: the server answers 403
+    return TACConfigurationResult(config=tenant.tac_config, context=tenant)
+
+def configure(tac: TAC, account_sid: str, tenant) -> None:
+    tac.register_channel(SMSChannel(tac))
+    tac.on_message_ready(make_agent(tenant))
+
+tenants = create_tac_instance_cache(
+    get_tac_configuration_for_account_sid=lookup,
+    configure_tac_instance=configure,
+)
+TACFastAPIServer(get_tac=tenants.get_tac).start()
+```
+
+Point every tenant's webhooks at the same server. Each request is matched to its tenant by Account SID and validated with that tenant's auth token. Rate-limit unknown or abusive traffic in a gateway in front of the server.
+
 ## How It Works
 
 TAC simplifies building AI agents by handling the integration between Twilio's communication channels and your LLM:
