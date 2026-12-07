@@ -43,3 +43,10 @@ The configuration has capture rules for SMS and RCS but none for voice. Conversa
 writes the call transcript to the conversation, and a voice capture rule would make Conversation
 Orchestrator transcribe the call a second time, duplicating every entry. Don't add one when you
 use ConversationRelay.
+
+## Configuration
+
+| Variable | Default | Purpose |
+| --- | --- | --- |
+| `TAC_SETUP_PORT` | `8080` | Port to listen on |
+| `TAC_SETUP_HOST` | `127.0.0.1` | Bind address. Set to `0.0.0.0` to reach the wizard from outside a container or VM; the page sends credentials over plain HTTP, so only do this on a network you trust. |
