@@ -129,12 +129,12 @@ These tests run in CI with the rest of `make test`:
   - `tests/test_server.py` - `TestSignatureValidation` (the conversation webhook, TwiML, ConversationRelay action and Conversation Intelligence routes and the voice WebSocket reject unsigned requests) and `TestCallEventRoutes::test_rejects_missing_signature` (call status, AMD and recording callbacks).
 - **Log hygiene and redaction**
   - `tests/test_redaction.py` - the mask helpers, `redact_twiml_parameters`, and the formatter safety net (`TestLogOutputRedaction`, `TestFormatterSafetyNet`).
-  - `tests/test_log_hygiene.py` - failed API calls, invalid responses and memory retrieval log no request or response content, queries or profile traits.
+  - `tests/test_log_hygiene.py` - failed API calls, invalid responses and memory retrieval log no request or response content, queries or profile traits, and a failed handoff logs no credentials or request body (`test_failed_handoff_logs_no_credentials_or_request_body`).
   - `tests/test_voice_dtmf.py` - `test_digit_is_never_logged` and `test_digit_is_never_logged_when_handler_raises`.
   - `tests/test_media_streams_shared_provider.py::test_tool_call_logs_no_arguments_or_result` and `tests/test_openai_realtime_provider.py::test_malformed_function_call_logs_no_arguments`.
 - **Outbound hosts** - `tests/test_config.py::TestTACConfig::test_config_region_rejects_invalid_values` (a `region` that isn't a DNS label can't change the API host).
 - **Inbound sender allow-list** - `test_inbound_to_unconfigured_number_is_dropped` in `tests/test_sms_channel.py`, `tests/test_rcs_channel.py` and `tests/test_whatsapp_channel.py`, and `test_handle_incoming_call_rejects_unconfigured_dialed_number` in `tests/test_voice_channel.py`.
-- **Setup wizard** - `tests/test_twilio_setup.py` (binds to `127.0.0.1` unless `TAC_SETUP_HOST` says otherwise).
+- **Setup wizard** - `tests/test_twilio_setup.py` (binds to `127.0.0.1` unless `TAC_SETUP_HOST` says otherwise) and `tests/test_twilio_setup_url_validation.py` (the wizard sends credentials only to `https://` Twilio Operations URLs, and rejects any other status URL).
 
 New security-relevant behaviour comes with a test listed here.
 
