@@ -132,6 +132,7 @@ These tests run in CI with the rest of `make test`:
   - `tests/test_log_hygiene.py` - failed API calls, invalid responses and memory retrieval log no request or response content, queries or profile traits.
   - `tests/test_voice_dtmf.py` - `test_digit_is_never_logged` and `test_digit_is_never_logged_when_handler_raises`.
   - `tests/test_media_streams_shared_provider.py::test_tool_call_logs_no_arguments_or_result` and `tests/test_openai_realtime_provider.py::test_malformed_function_call_logs_no_arguments`.
+- **Outbound hosts** - `tests/test_config.py::TestTACConfig::test_config_region_rejects_invalid_values` (a `region` that isn't a DNS label can't change the API host).
 - **Inbound sender allow-list** - `test_inbound_to_unconfigured_number_is_dropped` in `tests/test_sms_channel.py`, `tests/test_rcs_channel.py` and `tests/test_whatsapp_channel.py`, and `test_handle_incoming_call_rejects_unconfigured_dialed_number` in `tests/test_voice_channel.py`.
 - **Setup wizard** - `tests/test_twilio_setup.py` (binds to `127.0.0.1` unless `TAC_SETUP_HOST` says otherwise).
 
