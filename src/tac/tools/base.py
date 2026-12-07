@@ -21,11 +21,16 @@ from typing import (
 from pydantic import TypeAdapter
 from pydantic_core import to_jsonable_python
 
+from tac.core.logging import get_logger
+
 if TYPE_CHECKING:
     # Typing-only soft dep: `openai-agents` is optional at runtime. The ignore
     # silences strict-mode downstream mypy when the package isn't installed
     # (and is a no-op when it is — `unused-ignore` covers both environments).
     from agents import FunctionTool  # type: ignore[import-not-found,unused-ignore]
+
+
+logger = get_logger(__name__)
 
 
 # Marker class for injected tool arguments
@@ -234,8 +239,18 @@ class TACTool:
         Returns:
             Result from the tool's implementation
         """
-        # Merge LLM-provided args with injected args
-        all_args: dict[str, object] = {**self._injected_args, **kwargs}
+        # Injected parameters are hidden from the model, so any value it sends for
+        # one is untrusted (e.g. another customer's profile_id) and must be dropped.
+        dropped = sorted(name for name in kwargs if name in self._injected_param_types)
+        if dropped:
+            logger.warning(
+                f"Tool '{self.name}' ignored caller-supplied values for injected "
+                f"parameters: {dropped}"
+            )
+        all_args: dict[str, object] = {
+            **{k: v for k, v in kwargs.items() if k not in self._injected_param_types},
+            **self._injected_args,
+        }
 
         if inspect.iscoroutinefunction(self._raw_implementation):
             result = await self._raw_implementation(**all_args)
