@@ -1,5 +1,6 @@
 """Failed API calls must not log request or response content."""
 
+import base64
 import json
 import logging
 from collections.abc import Awaitable, Callable, Iterator
@@ -26,8 +27,9 @@ from tac.models.conversation import (
     SendMessageActionPayload,
     SendMessageActionRequest,
 )
-from tac.models.session import ConversationSession
+from tac.models.session import AuthorInfo, ConversationSession
 from tac.models.voice import TwiMLRequest
+from tac.tools.handoff import create_studio_handoff_tool
 
 # Not phone- or email-shaped, so the log scrubber can't hide a leak.
 SECRET = "end-user-secret-text"
@@ -460,3 +462,40 @@ async def test_failed_memory_retrieval_logs_no_query(
 
     assert "Memory retrieval failed" in _logged(records)
     assert SECRET not in _logged(records)
+
+
+@pytest.mark.asyncio
+async def test_failed_handoff_logs_no_credentials_or_request_body(
+    records: list[logging.LogRecord],
+) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        echo = f"{request.headers['authorization']} {request.content.decode()}"
+        return httpx.Response(500, text=echo)
+
+    real_client = httpx.AsyncClient
+    tac = _tac(studio_handoff_flow_sid="FW" + "a" * 32)
+    tac.conversation_memory_client = _memory_client()
+    session = ConversationSession(
+        conversation_id="CH123", channel="SMS", author_info=AuthorInfo(address="+15559998888")
+    )
+    tool = create_studio_handoff_tool(tac, session)
+
+    with (
+        patch.object(tac.conversation_orchestrator_client, "update_conversation", AsyncMock()),
+        patch.object(tac.conversation_orchestrator_client, "clear_status_callbacks", AsyncMock()),
+        patch.object(
+            httpx,
+            "AsyncClient",
+            lambda **kwargs: real_client(**{**kwargs, "transport": httpx.MockTransport(handler)}),
+        ),
+    ):
+        result = await tool(reason=SECRET)
+
+    assert result["status"] == "handoff_failed"
+    logged = _logged(records)
+    assert "Failed to deliver handoff payload" in logged
+    assert "test_api_token" not in logged
+    assert base64.b64encode(b"SK123:test_api_token").decode() not in logged
+    assert "Basic " not in logged
+    assert SECRET not in logged
+    assert "HandoffData" not in logged
