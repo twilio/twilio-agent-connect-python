@@ -9,6 +9,7 @@ We'd love for you to contribute to our source code and to make `twilio-agent-con
 - [Documentation Fixes](#want-a-doc-fix)
 - [Submission Guidelines](#submission-guidelines)
 - [Coding Rules](#coding-rules)
+- [Security](#security)
 
 ## Code of Conduct
 
@@ -104,5 +105,36 @@ To ensure consistency throughout the source code, keep these rules in mind as yo
 - **Formatting** - Code must pass `make format` (ruff format — line length 100). Run `make format` to auto-fix.
 - **Python Version** - Target Python 3.10+. Use modern syntax (type unions with `|`, etc.).
 - **Validation** - Use [Pydantic](https://docs.pydantic.dev/) for runtime validation and type inference.
+
+## Security
+
+### Secure Coding Practice
+
+Contributions follow the [OWASP Secure Coding Practices Quick Reference Guide](https://owasp.org/www-project-secure-coding-practices-quick-reference-guide/), plus these project rules:
+
+- **Validate inbound Twilio requests** - `TACFastAPIServer` checks the `X-Twilio-Signature` of every route it registers (conversation webhook, TwiML, ConversationRelay action, call status/AMD/recording callbacks, Conversation Intelligence webhook) and of the voice WebSocket handshake, against the configured Auth Token. Validation is always on and fails closed: an HTTP request with a missing or invalid signature gets a 403, and a WebSocket is closed with code 1008 before it is accepted. Protect any new inbound route the same way, with `build_http_signature_dependency` or `build_websocket_signature_dependency` from `tac.server`.
+- **Keep content and credentials out of logs** - Never log message bodies, transcripts, memory queries or results, tool arguments or results, DTMF digits, credentials or `Authorization` headers, or unmasked phone numbers and emails. Log through `tac.get_logger()`, whose formatters (`tac.core.logging`) scrub phone and email patterns as a safety net; mask any address you do need with `mask_phone`, `mask_email` or `mask_address`, and TwiML with `redact_twiml_parameters` (`tac.utils.redaction`). Describe a failed API call with `describe_error` (`tac.context.base`), which leaves out request and response content.
+- **Credentials come from configuration** - The SDK takes credentials only through `TACConfig` or `TACConfig.from_env()`. Never put real credentials in code, examples, tests or fixtures: use obvious placeholders such as `SK123` or `test_token_123`, and keep `.env` files out of commits. Secret scanning with push protection is enabled on this repository.
+- **Call fixed hosts** - Outbound requests go to fixed `https://` Twilio hosts (`https://<product>.twilio.com`, or `https://<product>.<region>.twilio.com` with a `region` validated as a DNS label) and, for the Media Streams providers, fixed `wss://api.openai.com` endpoints. Never build a host from webhook, message or tool input.
+- **Validate input at the boundary** - Parse webhook payloads and API responses with the Pydantic models in `tac.models` rather than reading raw dicts. In new code, URL-encode (`urllib.parse.quote(value, safe="")`) or validate an ID before putting it in a URL path.
+- **Locked and pinned dependencies** - Dependencies are locked in `uv.lock`, and CI installs with `uv sync --frozen`, so commit the lock file with any dependency change. Dependabot opens weekly update PRs for uv, pip and GitHub Actions, and security updates are applied promptly. GitHub Actions are pinned to full commit SHAs with the version in a comment; pin new ones the same way.
+- **Reviewed changes only** - `main` takes changes only through pull requests, with a code owner's approval (new pushes dismiss earlier approvals) and the required `All Checks Passed` status check. Force pushes to and deletion of `main` are blocked.
+
+### Security Tests
+
+These tests run in CI with the rest of `make test`:
+
+- **Signature validation**
+  - `tests/test_webhook_validation.py` - `TestValidateTwilioWebhook` (form and JSON bodies; a forged JSON body and a JSON body without `bodySHA256` are rejected), `TestBuildHttpSignatureDependency` (a missing or invalid signature, or a non-UTF-8 body, gets 403), `TestBuildWebsocketSignatureDependency` (a missing or invalid signature closes with 1008), and the URL reconstruction behind proxies the signature is checked against (`TestBuildUrl`, `TestBuildWebsocketUrlAndParams`).
+  - `tests/test_server.py` - `TestSignatureValidation` (the conversation webhook, TwiML, ConversationRelay action and Conversation Intelligence routes and the voice WebSocket reject unsigned requests) and `TestCallEventRoutes::test_rejects_missing_signature` (call status, AMD and recording callbacks).
+- **Log hygiene and redaction**
+  - `tests/test_redaction.py` - the mask helpers, `redact_twiml_parameters`, and the formatter safety net (`TestLogOutputRedaction`, `TestFormatterSafetyNet`).
+  - `tests/test_log_hygiene.py` - failed API calls, invalid responses and memory retrieval log no request or response content, queries or profile traits.
+  - `tests/test_voice_dtmf.py` - `test_digit_is_never_logged` and `test_digit_is_never_logged_when_handler_raises`.
+  - `tests/test_media_streams_shared_provider.py::test_tool_call_logs_no_arguments_or_result` and `tests/test_openai_realtime_provider.py::test_malformed_function_call_logs_no_arguments`.
+- **Inbound sender allow-list** - `test_inbound_to_unconfigured_number_is_dropped` in `tests/test_sms_channel.py`, `tests/test_rcs_channel.py` and `tests/test_whatsapp_channel.py`, and `test_handle_incoming_call_rejects_unconfigured_dialed_number` in `tests/test_voice_channel.py`.
+- **Setup wizard** - `tests/test_twilio_setup.py` (binds to `127.0.0.1` unless `TAC_SETUP_HOST` says otherwise).
+
+New security-relevant behaviour comes with a test listed here.
 
 [github]: https://github.com/twilio/twilio-agent-connect-python
