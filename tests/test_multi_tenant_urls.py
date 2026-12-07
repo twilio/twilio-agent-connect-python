@@ -98,6 +98,12 @@ class TestAccountSidInCallbackUrls:
         assert 'url="wss://agents.example.com/ws"' in twiml
         assert "accountSid=" not in twiml
 
+    def test_keeps_blank_query_params_when_tagging(self) -> None:
+        config = make_config(account_sid_in_callback_urls=True)
+        assert config.tag_callback_url("wss://agents.example.com/ws?flag=&mode=voice") == (
+            f"wss://agents.example.com/ws?flag=&mode=voice&accountSid={ACCOUNT_SID}"
+        )
+
     def test_returns_none_for_call_event_urls_without_a_public_domain(self) -> None:
         config = make_config(account_sid_in_callback_urls=True, voice_public_domain=None)
         assert config.call_event_url("status") is None

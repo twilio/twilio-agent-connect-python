@@ -425,7 +425,9 @@ class TACConfig(BaseModel):
         if not self.account_sid_in_callback_urls:
             return url
         parts = urlsplit(url)
-        query = [(k, v) for k, v in parse_qsl(parts.query) if k != "accountSid"]
+        query = [
+            (k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True) if k != "accountSid"
+        ]
         query.append(("accountSid", self.account_sid))
         return urlunsplit(parts._replace(query=urlencode(query)))
 
