@@ -7,6 +7,7 @@ import pytest
 from tac import TAC
 from tac.channels.sms import SMSChannel
 from tac.channels.voice import VoiceChannel
+from tac.channels.voice.media_streams.openai_realtime import OpenAIRealtimeProviderConfig
 
 ACCOUNT_SID = "AC" + "a" * 32
 
@@ -55,6 +56,17 @@ class TestChannelRegistry:
         assert tac.get_channel("SMS") is sms
         assert tac.get_channel("voice") is voice
         assert tac.channels == (sms, voice)
+
+    def test_registers_a_media_streams_voice_channel_as_voice(self) -> None:
+        tac = make_tac()
+        config = OpenAIRealtimeProviderConfig(
+            openai_api_key="sk-test", default_session_config={"model": "m"}
+        )
+        voice = VoiceChannel(tac, config=config)
+        tac.register_channel(voice)
+        assert tac.get_channel("VOICE") is voice
+        with pytest.raises(ValueError, match="already registered"):
+            tac.register_channel(VoiceChannel(tac))
 
     def test_registering_the_same_channel_twice_is_a_no_op(self) -> None:
         tac = make_tac()

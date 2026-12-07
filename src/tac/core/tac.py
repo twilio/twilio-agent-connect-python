@@ -166,7 +166,9 @@ class TAC:
         """
         if channel.tac is not self:
             raise ValueError("Channel was built for another TAC instance")
-        name = channel.get_channel_name().upper()
+        # Not get_channel_name(): Media Streams voice providers return a
+        # transport label there, but every voice channel must register as VOICE.
+        name = channel._co_channel.upper()
         existing = self._channels.get(name)
         if existing is channel:
             return
