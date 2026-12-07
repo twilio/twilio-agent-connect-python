@@ -142,8 +142,8 @@ class TACFastAPIServer:
             get_tac: Multi-tenant mode, in place of `tac`: returns the TAC for an
                 Account SID, or `None` for an account that is not a tenant. Sync or
                 async. Each TAC must have its channels registered
-                (`TAC.register_channel`) and `account_sid_in_callback_urls` on;
-                `create_tac_instance_cache` builds one that does both.
+                (`TAC.register_channel`); `create_tac_instance_cache` builds one that
+                does. The server tags each TAC's callback URLs with `accountSid`.
             voice_websocket_path: Multi-tenant voice WebSocket path, shared by every
                 tenant. Defaults to `TACConfig`'s default.
             voice_action_path: Multi-tenant ConversationRelay action path.
@@ -160,7 +160,6 @@ class TACFastAPIServer:
         self.tac = tac
         self.config = config or TACServerConfig.from_env()
         self.get_tac = get_tac
-        self._warned_untagged: set[str] = set()
         self._background_tasks: set[asyncio.Task[None]] = set()
 
         voice_paths = {
@@ -455,19 +454,6 @@ class TACFastAPIServer:
                 return field
         return None
 
-    def _warn_if_untagged(self, tac: TAC, account_sid: str) -> None:
-        if (
-            tac.get_channel("VOICE") is not None
-            and not tac.config.account_sid_in_callback_urls
-            and account_sid not in self._warned_untagged
-        ):
-            self._warned_untagged.add(account_sid)
-            logger.warning(
-                "Tenant TAC has account_sid_in_callback_urls off, so its voice callbacks "
-                "(WebSocket, action, call events) cannot be routed back to it",
-                account_sid=account_sid,
-            )
-
     async def _authorize(self, request: Request) -> tuple[TAC, str] | Response:
         """Find the request's tenant and check the signature with its auth token."""
         body: str | dict[str, str]
@@ -519,7 +505,7 @@ class TACFastAPIServer:
                 f"Tenant TAC's {mismatch} differs from the server's", account_sid=account_sid
             )
             return JSONResponse(content={"error": "Internal server error"}, status_code=500)
-        self._warn_if_untagged(tac, account_sid)
+        tac._enable_account_sid_in_callback_urls()
         return tac, account_sid
 
     async def _serve(
@@ -682,7 +668,7 @@ class TACFastAPIServer:
                 )
                 await websocket.close(code=1011, reason="Voice channel not available")
                 return
-            self._warn_if_untagged(tac, account_sid)
+            tac._enable_account_sid_in_callback_urls()
 
             release = tac.track_activity()
             try:

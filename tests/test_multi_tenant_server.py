@@ -37,7 +37,6 @@ def tenant_config(sid: str, **overrides: object) -> dict[str, Any]:
         "api_secret": "secret",
         "phone_number": "+15555550100",
         "voice_public_domain": "agents.example.com",
-        "account_sid_in_callback_urls": True,
     }
     config.update(overrides)
     return config
@@ -281,13 +280,11 @@ class TestInboundCallTwiml:
         assert response.status_code == 500
 
     @pytest.mark.asyncio
-    async def test_warns_once_per_account_when_urls_are_untagged(self) -> None:
-        server = make_server(Tenants(make_tac(SID_A, account_sid_in_callback_urls=False)))
-        with _capture_tac_logs() as records:
-            await post_form(server, "/twiml", call_params(SID_A), TOKEN_A)
-            await post_form(server, "/twiml", call_params(SID_A), TOKEN_A)
-        warnings = [r for r in records if "account_sid_in_callback_urls" in r.getMessage()]
-        assert len(warnings) == 1
+    async def test_tags_callback_urls_of_a_tac_built_without_the_cache(self) -> None:
+        server = make_server(Tenants(make_tac(SID_A)))
+        response = await post_form(server, "/twiml", call_params(SID_A), TOKEN_A)
+        assert response.status_code == 200
+        assert f'url="wss://agents.example.com/ws?accountSid={SID_A}"' in response.text
 
     @pytest.mark.asyncio
     async def test_accepts_a_sync_get_tac(self) -> None:
@@ -713,7 +710,7 @@ class TestWithInstanceCache:
             if sid not in greetings:
                 return None
             config = tenant_config(sid)
-            del config["account_sid"], config["account_sid_in_callback_urls"]
+            del config["account_sid"]
             return TACConfigurationResult(config=config, context=greetings[sid])
 
         def configure(tac: TAC, sid: str, greeting: str) -> None:
@@ -756,7 +753,7 @@ class TestWithInstanceCache:
 class TestSingleTenantUnchanged:
     @pytest.mark.asyncio
     async def test_still_takes_a_tac_and_needs_no_account_sid(self) -> None:
-        tac = TAC(tenant_config(SID_A, account_sid_in_callback_urls=False))
+        tac = TAC(tenant_config(SID_A))
         server = TACFastAPIServer(
             tac=tac, voice_channel=VoiceChannel(tac), config=TACServerConfig()
         )
