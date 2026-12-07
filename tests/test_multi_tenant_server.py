@@ -15,7 +15,7 @@ from httpx import ASGITransport, AsyncClient, Response
 from starlette.websockets import WebSocketDisconnect
 from twilio.request_validator import RequestValidator
 
-from tac import TAC, TACConfigurationResult, create_tac_instance_cache
+from tac import TAC, SignatureCheck, TACConfigurationResult, create_tac_instance_cache
 from tac.channels.sms import SMSChannel
 from tac.channels.voice import VoiceChannel
 from tac.server import TACFastAPIServer, TACServerConfig
@@ -59,7 +59,7 @@ class Tenants:
         self.errors: dict[str, Exception] = {}
         self.calls: list[str] = []
 
-    async def get_tac(self, account_sid: str) -> TAC | None:
+    async def get_tac(self, account_sid: str, verify: SignatureCheck) -> TAC | None:
         self.calls.append(account_sid)
         if account_sid in self.errors:
             raise self.errors[account_sid]
@@ -276,7 +276,7 @@ class TestInboundCallTwiml:
     async def test_returns_500_when_get_tac_returns_another_accounts_tac(self) -> None:
         tac_b = make_tac(SID_B)
 
-        async def get_tac(sid: str) -> TAC:
+        async def get_tac(sid: str, verify: SignatureCheck) -> TAC:
             return tac_b
 
         server = TACFastAPIServer(get_tac=get_tac, config=TACServerConfig())
@@ -294,7 +294,7 @@ class TestInboundCallTwiml:
     async def test_accepts_a_sync_get_tac(self) -> None:
         tac = make_tac(SID_A)
         server = TACFastAPIServer(
-            get_tac=lambda sid: tac if sid == SID_A else None, config=TACServerConfig()
+            get_tac=lambda sid, verify: tac if sid == SID_A else None, config=TACServerConfig()
         )
         response = await post_form(server, "/twiml", call_params(SID_A), TOKEN_A)
         assert response.status_code == 200

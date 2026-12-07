@@ -19,6 +19,7 @@ from typing import TYPE_CHECKING, Any, TypeAlias, cast
 from tac.channels.base import BaseChannel
 from tac.channels.websocket_protocol import WebSocketDisconnectError
 from tac.core.config import CALL_EVENT_KINDS, TACConfig
+from tac.core.instance_cache import SignatureCheck
 from tac.core.logging import get_logger, log_context
 from tac.core.tac import TAC
 from tac.models.voice import TwiMLRequest
@@ -49,22 +50,13 @@ except ImportError as e:
 
 logger = get_logger(__name__)
 
-GetTAC: TypeAlias = Callable[..., "Awaitable[TAC | None] | TAC | None"]
+GetTAC: TypeAlias = Callable[[str, SignatureCheck], "Awaitable[TAC | None] | TAC | None"]
 """Returns the TAC for an Account SID, or `None` when the account is not a tenant.
 
-Called as `get_tac(account_sid)`, or `get_tac(account_sid, verify)` when it takes
-a second argument: `verify(auth_token)` checks the request's signature, so a
-TAC needn't be built for a forged request. `TACInstanceCache.get_tac` uses it.
+Called as `get_tac(account_sid, verify)`. `verify(auth_token)` checks the
+request's signature: call it before building a TAC, so a forged request builds
+nothing. `TACInstanceCache.get_tac` does.
 """
-
-
-def _takes_signature_check(get_tac: GetTAC) -> bool:
-    try:
-        params = inspect.signature(get_tac).parameters.values()
-    except (TypeError, ValueError):
-        return False
-    positional = [p for p in params if p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD)]
-    return len(positional) >= 2 or any(p.kind is p.VAR_POSITIONAL for p in params)
 
 
 _ACCOUNT_SID_PATTERN = re.compile(r"^AC[0-9a-fA-F]{32}$")
@@ -156,9 +148,11 @@ class TACFastAPIServer:
             app: FastAPI app to register routes on; a new one when omitted.
             get_tac: Multi-tenant mode, in place of `tac`: returns the TAC for an
                 Account SID, or `None` for an account that is not a tenant. Sync or
-                async. Each TAC must have its channels registered
-                (`TAC.register_channel`); `create_tac_instance_cache` builds one that
-                does. The server tags each TAC's callback URLs with `accountSid`.
+                async. It is passed `verify(auth_token)`, which checks the request's
+                signature; call it before building a TAC. Each TAC must have its
+                channels registered (`TAC.register_channel`).
+                `create_tac_instance_cache` builds one that does both. The server
+                tags each TAC's callback URLs with `accountSid`.
             voice_websocket_path: Multi-tenant voice WebSocket path, shared by every
                 tenant. Defaults to `TACConfig`'s default.
             voice_action_path: Multi-tenant ConversationRelay action path.
@@ -175,7 +169,6 @@ class TACFastAPIServer:
         self.tac = tac
         self.config = config or TACServerConfig.from_env()
         self.get_tac = get_tac
-        self._get_tac_verifies = get_tac is not None and _takes_signature_check(get_tac)
         self._background_tasks: set[asyncio.Task[None]] = set()
 
         voice_paths = {
@@ -437,18 +430,13 @@ class TACFastAPIServer:
 
     # ------------------------------------------------------------------ multi-tenant
 
-    async def _look_up_tenant(
-        self, account_sid: str, verify: Callable[[str], bool]
-    ) -> TAC | None | str:
+    async def _look_up_tenant(self, account_sid: str, verify: SignatureCheck) -> TAC | None | str:
         """The tenant's TAC, `None` for an unknown account or a signature `verify`
         rejected, or `_UNAVAILABLE` / `_WRONG_ACCOUNT` (logged here) when `get_tac`
         raised or returned another account's TAC."""
         assert self.get_tac is not None
         try:
-            if self._get_tac_verifies:
-                result = self.get_tac(account_sid, verify)
-            else:
-                result = self.get_tac(account_sid)
+            result = self.get_tac(account_sid, verify)
             tac = await result if inspect.isawaitable(result) else result
         except Exception as e:
             logger.error("get_tac failed", account_sid=account_sid, error_type=type(e).__name__)
