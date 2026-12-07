@@ -1,8 +1,8 @@
-"""Tests for ``TACConfig.account_sid_in_callback_urls``: tagging the URLs TAC mints."""
+"""Tests for tagging the callback URLs TAC mints with ``accountSid`` (multi-tenant serving)."""
 
 import pytest
-from pydantic import ValidationError
 
+from tac import TAC
 from tac.channels.voice.conversation_relay.config import ConversationRelayProviderConfig
 from tac.channels.voice.conversation_relay.twiml import TwiMLBuilderConversationRelay
 from tac.channels.voice.media_streams.openai_realtime import OpenAIRealtimeProviderConfig
@@ -13,7 +13,7 @@ from tac.models.voice import VoiceTwiMLOptionsConversationRelay
 ACCOUNT_SID = "AC" + "a" * 32
 
 
-def make_config(**overrides: object) -> TACConfig:
+def make_config(*, tagged: bool = False, **overrides: object) -> TACConfig:
     values: dict[str, object] = {
         "account_sid": ACCOUNT_SID,
         "auth_token": "token",
@@ -23,7 +23,10 @@ def make_config(**overrides: object) -> TACConfig:
         "voice_public_domain": "agents.example.com",
     }
     values.update(overrides)
-    return TACConfig(**values)  # type: ignore[arg-type]
+    config = TACConfig(**values)  # type: ignore[arg-type]
+    if tagged:
+        TAC(config)._enable_account_sid_in_callback_urls()
+    return config
 
 
 def relay_twiml(
@@ -36,7 +39,6 @@ def relay_twiml(
 class TestAccountSidInCallbackUrls:
     def test_defaults_to_off_so_single_tenant_urls_are_unchanged(self) -> None:
         config = make_config()
-        assert config.account_sid_in_callback_urls is False
         assert config.call_event_url("status") == (
             "https://agents.example.com/twilio/call-events/status"
         )
@@ -46,13 +48,13 @@ class TestAccountSidInCallbackUrls:
 
     @pytest.mark.parametrize("kind", CALL_EVENT_KINDS)
     def test_adds_account_sid_to_call_event_urls(self, kind: str) -> None:
-        config = make_config(account_sid_in_callback_urls=True)
+        config = make_config(tagged=True)
         assert config.call_event_url(kind) == (  # type: ignore[arg-type]
             f"https://agents.example.com/twilio/call-events/{kind}?accountSid={ACCOUNT_SID}"
         )
 
     def test_adds_account_sid_to_relay_websocket_and_action_urls(self) -> None:
-        twiml = relay_twiml(make_config(account_sid_in_callback_urls=True))
+        twiml = relay_twiml(make_config(tagged=True))
         assert f'url="wss://agents.example.com/ws?accountSid={ACCOUNT_SID}"' in twiml
         assert (
             f'action="https://agents.example.com/conversation-relay-callback'
@@ -60,9 +62,7 @@ class TestAccountSidInCallbackUrls:
         ) in twiml
 
     def test_tags_urls_built_on_instance_public_domain(self) -> None:
-        config = make_config(
-            account_sid_in_callback_urls=True, instance_public_domain="replica-1.example.com"
-        )
+        config = make_config(tagged=True, instance_public_domain="replica-1.example.com")
         assert config.call_event_url("amd") == (
             f"https://replica-1.example.com/twilio/call-events/amd?accountSid={ACCOUNT_SID}"
         )
@@ -72,7 +72,7 @@ class TestAccountSidInCallbackUrls:
 
     def test_leaves_app_supplied_urls_alone(self) -> None:
         twiml = relay_twiml(
-            make_config(account_sid_in_callback_urls=True),
+            make_config(tagged=True),
             VoiceTwiMLOptionsConversationRelay(
                 websocket_url="wss://custom.example.com/socket",
                 action_url="https://custom.example.com/action",
@@ -82,14 +82,12 @@ class TestAccountSidInCallbackUrls:
         assert 'action="https://custom.example.com/action"' in twiml
 
     def test_does_not_tag_the_studio_handoff_action_url(self) -> None:
-        twiml = relay_twiml(
-            make_config(account_sid_in_callback_urls=True, studio_handoff_flow_sid="FW" + "0" * 32)
-        )
+        twiml = relay_twiml(make_config(tagged=True, studio_handoff_flow_sid="FW" + "0" * 32))
         assert "accountSid=" not in twiml.split("<ConversationRelay")[0]
 
     def test_does_not_tag_the_media_streams_url_which_rejects_query_strings(self) -> None:
         builder = TwiMLBuilderMediaStreams(
-            make_config(account_sid_in_callback_urls=True),
+            make_config(tagged=True),
             OpenAIRealtimeProviderConfig(
                 openai_api_key="sk-test", default_session_config={"model": "m"}
             ),
@@ -99,15 +97,15 @@ class TestAccountSidInCallbackUrls:
         assert "accountSid=" not in twiml
 
     def test_keeps_blank_query_params_when_tagging(self) -> None:
-        config = make_config(account_sid_in_callback_urls=True)
+        config = make_config(tagged=True)
         assert config.tag_callback_url("wss://agents.example.com/ws?flag=&mode=voice") == (
             f"wss://agents.example.com/ws?flag=&mode=voice&accountSid={ACCOUNT_SID}"
         )
 
     def test_returns_none_for_call_event_urls_without_a_public_domain(self) -> None:
-        config = make_config(account_sid_in_callback_urls=True, voice_public_domain=None)
+        config = make_config(tagged=True, voice_public_domain=None)
         assert config.call_event_url("status") is None
 
-    def test_rejects_a_non_boolean_value(self) -> None:
-        with pytest.raises(ValidationError):
-            make_config(account_sid_in_callback_urls="maybe")
+    def test_cannot_be_turned_on_from_config(self) -> None:
+        config = make_config(account_sid_in_callback_urls=True)
+        assert "accountSid=" not in (config.call_event_url("status") or "")

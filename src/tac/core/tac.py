@@ -153,6 +153,14 @@ class TAC:
         self._open_activities = 0
         self._idle_since = _monotonic()
 
+    def _enable_account_sid_in_callback_urls(self) -> None:
+        """Add `accountSid` to the callback URLs this TAC mints.
+
+        Called by the multi-tenant `TACFastAPIServer` and
+        `create_tac_instance_cache()`, which route callbacks by that tag.
+        """
+        self.config._account_sid_in_callback_urls = True
+
     def register_channel(self, channel: "BaseChannel") -> None:
         """Register a channel built for this TAC, so a server can find it.
 

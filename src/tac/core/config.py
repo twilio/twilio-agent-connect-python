@@ -5,7 +5,14 @@ import re
 from typing import Literal, get_args
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    PrivateAttr,
+    field_validator,
+    model_validator,
+)
 
 CallEventKind = Literal["status", "amd", "recording"]
 """The three Twilio call callbacks TAC serves, one route per kind."""
@@ -386,16 +393,10 @@ class TACConfig(BaseModel):
         "event. Same role as voice_action_path.",
     )
 
-    account_sid_in_callback_urls: bool = Field(
-        default=False,
-        description="Add `accountSid=<account_sid>` to the callback URLs TAC mints: the "
-        "ConversationRelay WebSocket and `<Connect action>` URLs and the status/AMD/recording "
-        "callbacks. A multi-tenant `TACFastAPIServer` reads it to route requests that carry no "
-        "Account SID in the body, such as the WebSocket upgrade. "
-        "`create_tac_instance_cache()` turns it on. Media Streams `<Stream>` URLs are never "
-        "tagged, because Twilio rejects a query string there, and URLs the app supplies are "
-        "left as they are.",
-    )
+    # Off unless a multi-tenant server or the instance cache turns it on
+    # (`TAC._enable_account_sid_in_callback_urls`): only that server reads the
+    # tag back, so it is not an app setting.
+    _account_sid_in_callback_urls: bool = PrivateAttr(default=False)
 
     @property
     def voice_callback_domain(self) -> str | None:
@@ -421,8 +422,12 @@ class TACConfig(BaseModel):
         return self.tag_callback_url(f"https://{domain}{self.call_event_path(kind)}")
 
     def tag_callback_url(self, url: str) -> str:
-        """`url` with `accountSid` added when `account_sid_in_callback_urls` is on."""
-        if not self.account_sid_in_callback_urls:
+        """`url` with `accountSid` added when this TAC is served by a multi-tenant server.
+
+        The voice WebSocket upgrade carries no Account SID in a body, so the
+        URL is how that server routes it.
+        """
+        if not self._account_sid_in_callback_urls:
             return url
         parts = urlsplit(url)
         query = [
