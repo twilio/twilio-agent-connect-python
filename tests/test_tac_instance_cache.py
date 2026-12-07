@@ -53,6 +53,12 @@ def clock(monkeypatch: pytest.MonkeyPatch) -> Iterator[FakeClock]:
     yield fake
 
 
+@pytest.fixture(autouse=True)
+def no_jitter(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Backoff waits are exact unless a test asks for jitter."""
+    monkeypatch.setattr("tac.core.instance_cache._random", lambda: 1.0)
+
+
 class Tenants:
     """A resolver over a dict of tenants that counts its calls."""
 
@@ -320,6 +326,19 @@ class TestUnknownAccounts:
         await cache.shutdown()
 
     @pytest.mark.asyncio
+    async def test_forgets_the_oldest_unknown_account_past_10000(self, clock: Any) -> None:
+        cache, tenants, _ = make_cache()
+        sids = [f"AC{n:032x}" for n in range(10_001)]
+        for sid in sids:
+            await cache.get_tac(sid)
+        assert len(tenants.calls) == 10_001
+        await cache.get_tac(sids[-1])
+        assert len(tenants.calls) == 10_001
+        await cache.get_tac(sids[0])
+        assert len(tenants.calls) == 10_002
+        await cache.shutdown()
+
+    @pytest.mark.asyncio
     async def test_does_not_count_unknown_accounts_toward_max_tenants(self, clock: Any) -> None:
         cache, _, _ = make_cache(max_tenants=1)
         a = await get(cache, SID_A)
@@ -365,6 +384,24 @@ class TestBuildFailures:
                 waited += 0.5
             waits.append(waited)
         assert waits == [1.0, 2.0, 4.0, 4.0]
+        await cache.shutdown()
+
+    @pytest.mark.asyncio
+    async def test_shortens_each_wait_by_up_to_half_at_random(
+        self, clock: Any, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr("tac.core.instance_cache._random", lambda: 0.0)
+        cache, tenants, _ = make_cache(build_retry_backoff_seconds=(1, 60))
+        tenants.fail[SID_A] = RuntimeError("down")
+        with pytest.raises(RuntimeError, match="down"):
+            await cache.get_tac(SID_A)
+        clock.advance(0.49)
+        with pytest.raises(RuntimeError, match="backing off"):
+            await cache.get_tac(SID_A)
+        clock.advance(0.02)
+        with pytest.raises(RuntimeError, match="down"):
+            await cache.get_tac(SID_A)
+        assert tenants.calls == [SID_A, SID_A]
         await cache.shutdown()
 
     @pytest.mark.asyncio
@@ -486,6 +523,28 @@ class TestMaxTenants:
         b = await get(cache, SID_B)
         assert cache.size == 1
         assert await get(cache, SID_B) is b
+        await cache.shutdown()
+
+    @pytest.mark.asyncio
+    async def test_does_not_evict_a_new_tac_before_its_request_can_mark_it_busy(
+        self, clock: Any
+    ) -> None:
+        cache, _, _ = make_cache(max_tenants=1)
+        releases = []
+
+        async def serve(sid: str) -> TAC:
+            # As the server does: mark the TAC busy as soon as it's handed over.
+            tac = await get(cache, sid)
+            releases.append(tac.track_activity())
+            return tac
+
+        a, b = await asyncio.gather(serve(SID_A), serve(SID_B))
+        await asyncio.sleep(0)
+        assert cache.size == 2
+        assert await get(cache, SID_A) is a
+        assert await get(cache, SID_B) is b
+        for release in releases:
+            release()
         await cache.shutdown()
 
 

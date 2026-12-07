@@ -6,6 +6,7 @@ import asyncio
 import inspect
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass, field
+from random import random as _random
 from time import monotonic as _monotonic
 from typing import Any, Generic, TypeVar
 
@@ -16,6 +17,19 @@ from tac.core.tac import TAC
 ContextT = TypeVar("ContextT")
 
 logger = get_logger(__name__)
+
+# Bounds the memory of unknown accounts and failed builds, which any request
+# naming a well-formed Account SID can add to.
+_MAX_REMEMBERED_ACCOUNTS = 10_000
+
+_V = TypeVar("_V")
+
+
+def _remember(memory: dict[str, _V], account_sid: str, value: _V) -> None:
+    memory.pop(account_sid, None)
+    if len(memory) >= _MAX_REMEMBERED_ACCOUNTS:
+        del memory[next(iter(memory))]
+    memory[account_sid] = value
 
 
 @dataclass(frozen=True)
@@ -54,6 +68,9 @@ InstanceConfigurer = Callable[[TAC, str, ContextT], "None | Awaitable[None]"]
 class _Entry:
     tac: TAC
     last_used_at: float
+    # False until a request waiting on the build has received the TAC and
+    # could mark it busy; until then the cap must not evict it as idle.
+    claimed: bool = False
 
     def last_active_at(self) -> float:
         return max(self.last_used_at, self.tac.last_active_at)
@@ -139,6 +156,7 @@ class TACInstanceCache(Generic[ContextT]):
         entry = self._entries.get(account_sid)
         if entry is not None:
             entry.last_used_at = now
+            entry.claimed = True
             return entry.tac
 
         unknown_until = self._unknown_until.get(account_sid)
@@ -162,7 +180,13 @@ class TACInstanceCache(Generic[ContextT]):
             build.add_done_callback(lambda done: self._forget_build(account_sid, done))
         # Shielded so a cancelled request doesn't cancel the build other
         # requests for the account are waiting on.
-        return await asyncio.shield(build)
+        tac = await asyncio.shield(build)
+        entry = self._entries.get(account_sid)
+        if entry is not None and entry.tac is tac and not entry.claimed:
+            entry.claimed = True
+            # Deferred so the caller can mark the TAC busy first.
+            asyncio.get_running_loop().call_soon(self._enforce_cap)
+        return tac
 
     async def warm(self, account_sids: Iterable[str]) -> TACInstanceCacheWarmResult:
         """Build the given accounts' TACs now, so their first requests don't wait."""
@@ -220,7 +244,7 @@ class TACInstanceCache(Generic[ContextT]):
 
         if result is None:
             if self._is_current(account_sid, generation):
-                self._unknown_until[account_sid] = _monotonic() + self._unknown_ttl
+                _remember(self._unknown_until, account_sid, _monotonic() + self._unknown_ttl)
                 logger.info("Account is not a tenant")
             return None
 
@@ -279,8 +303,11 @@ class TACInstanceCache(Generic[ContextT]):
             if previous is None
             else min(previous.backoff * 2, self._max_backoff)
         )
-        self._failures[account_sid] = _Failure(retry_at=_monotonic() + backoff, backoff=backoff)
-        logger.error("TAC build failed", backoff_seconds=backoff, error_type=type(error).__name__)
+        wait = backoff * (0.5 + _random() / 2)
+        _remember(
+            self._failures, account_sid, _Failure(retry_at=_monotonic() + wait, backoff=backoff)
+        )
+        logger.error("TAC build failed", wait_seconds=wait, error_type=type(error).__name__)
 
     def _evict(self, account_sid: str, reason: str) -> None:
         del self._entries[account_sid]
@@ -296,7 +323,7 @@ class TACInstanceCache(Generic[ContextT]):
             (
                 (entry.last_active_at(), sid)
                 for sid, entry in self._entries.items()
-                if sid != protected and entry.tac.is_idle()
+                if sid != protected and entry.claimed and entry.tac.is_idle()
             ),
         )
         for _, sid in idle[:excess]:
@@ -387,8 +414,10 @@ def create_tac_instance_cache(
         unknown_account_ttl_seconds: How long to remember that an account
             isn't a tenant, so repeated requests for it don't reach the resolver.
         build_retry_backoff_seconds: `(initial, max)` wait before retrying an
-            account whose build failed, doubling on each failure. Requests for
-            the account raise while it waits.
+            account whose build failed, doubling on each failure. Each wait is
+            randomly shortened by up to half, so tenants that failed together
+            don't all retry at once. Requests for the account raise while it
+            waits.
         sweep_interval_seconds: How often to look for idle TACs.
 
     Every TAC it builds tags its callback URLs with `accountSid`, and its log
