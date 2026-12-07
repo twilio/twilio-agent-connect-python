@@ -9,6 +9,7 @@ import inspect
 import json
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
+from types import UnionType
 from typing import (
     TYPE_CHECKING,
     Annotated,
@@ -369,11 +370,35 @@ def encode_tool_result(result: object) -> str:
     return json.dumps(to_jsonable_python(result, by_alias=True, exclude_none=True))
 
 
+def _find_injected_annotation(param_type: object) -> object | None:
+    """
+    Return the Annotated[T, InjectedToolArg] annotation within a type hint, if any.
+
+    Python 3.10's get_type_hints wraps a parameter defaulting to None in
+    Optional[...], which hides the Annotated marker one level down.
+    """
+    origin: object = get_origin(param_type)
+
+    if origin is Annotated:
+        for arg in get_args(param_type)[1:]:
+            if arg is InjectedToolArg or isinstance(arg, InjectedToolArg):
+                return param_type
+            if isinstance(arg, type) and issubclass(arg, InjectedToolArg):
+                return param_type
+        return None
+
+    if origin is Union or origin is UnionType:
+        for arm in get_args(param_type):
+            found = _find_injected_annotation(arm)
+            if found is not None:
+                return found
+
+    return None
+
+
 def _is_injected_arg_type(param_type: object) -> bool:
     """
     Check if a type annotation indicates an injected argument.
-
-    Looks for Annotated[T, InjectedToolArg] in the annotation metadata.
 
     Args:
         param_type: Type annotation to check
@@ -381,21 +406,7 @@ def _is_injected_arg_type(param_type: object) -> bool:
     Returns:
         True if the parameter should be injected at runtime
     """
-    origin: object = get_origin(param_type)
-
-    if origin is Annotated:
-        metadata = get_args(param_type)[1:]
-        for arg in metadata:
-            try:
-                if isinstance(arg, type) and issubclass(arg, InjectedToolArg):
-                    return True
-            except Exception:
-                pass
-            if arg is not None and not isinstance(arg, type):
-                if isinstance(arg, InjectedToolArg):
-                    return True
-
-    return False
+    return _find_injected_annotation(param_type) is not None
 
 
 def _extract_injected_param_types(
@@ -415,25 +426,14 @@ def _extract_injected_param_types(
 
     injected_types: dict[str, object] = {}
 
-    for param_name, _param in sig.parameters.items():
+    for param_name in sig.parameters:
         if param_name == "self":
             continue
 
-        param_type: object = type_hints.get(param_name, str)
-
-        if _is_injected_arg_type(param_type):
-            origin = get_origin(param_type)
-            if origin is Annotated:
-                args = get_args(param_type)
-                # Extract the base type from Annotated[T, InjectedToolArg]
-                # This preserves generic types like list[str], dict[str, Any], etc.
-                base_type = args[0] if args else str
-                injected_types[param_name] = base_type
-            else:
-                if isinstance(param_type, type):
-                    injected_types[param_name] = param_type
-                else:
-                    injected_types[param_name] = type(param_type)
+        annotation = _find_injected_annotation(type_hints.get(param_name, str))
+        if annotation is not None:
+            # The base type of Annotated[T, InjectedToolArg] keeps generics like list[str].
+            injected_types[param_name] = get_args(annotation)[0]
 
     return injected_types
 
