@@ -2,6 +2,7 @@
 Operations endpoints are allowed."""
 
 import runpy
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -24,14 +25,19 @@ def sent(monkeypatch: pytest.MonkeyPatch) -> list[httpx.Request]:
     monkeypatch.setattr(
         httpx,
         "AsyncClient",
-        lambda **kwargs: real_client(transport=httpx.MockTransport(handler), **kwargs),
+        lambda **kwargs: real_client(**{**kwargs, "transport": httpx.MockTransport(handler)}),
     )
     return requests
 
 
-def poll(status_url: str) -> dict[str, Any]:
-    app = runpy.run_path(str(SERVER))["app"]
-    response = TestClient(app).post(
+@pytest.fixture(scope="module")
+def client() -> Iterator[TestClient]:
+    with TestClient(runpy.run_path(str(SERVER))["app"]) as client:
+        yield client
+
+
+def poll(client: TestClient, status_url: str) -> dict[str, Any]:
+    response = client.post(
         "/api/poll-operation-status",
         json={"status_url": status_url, "api_key": "SK123", "api_secret": "secret"},
     )
@@ -47,8 +53,10 @@ def poll(status_url: str) -> dict[str, Any]:
         "https://memory.twilio.com:443/v1/ControlPlane/Operations/op_123",
     ],
 )
-def test_accepts_operations_urls(sent: list[httpx.Request], status_url: str) -> None:
-    assert poll(status_url)["status"] == "completed"
+def test_accepts_operations_urls(
+    client: TestClient, sent: list[httpx.Request], status_url: str
+) -> None:
+    assert poll(client, status_url)["status"] == "completed"
     assert [str(r.url) for r in sent] == [status_url.replace(":443", "")]
 
 
@@ -101,8 +109,10 @@ def test_accepts_operations_urls(sent: list[httpx.Request], status_url: str) -> 
         ),
     ],
 )
-def test_rejects_other_urls(sent: list[httpx.Request], status_url: str, error: str) -> None:
-    result = poll(status_url)
+def test_rejects_other_urls(
+    client: TestClient, sent: list[httpx.Request], status_url: str, error: str
+) -> None:
+    result = poll(client, status_url)
 
     assert result["status"] == "error"
     assert error in result["message"]

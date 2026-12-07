@@ -486,7 +486,7 @@ async def test_failed_handoff_logs_no_credentials_or_request_body(
         patch.object(
             httpx,
             "AsyncClient",
-            lambda **kwargs: real_client(transport=httpx.MockTransport(handler), **kwargs),
+            lambda **kwargs: real_client(**{**kwargs, "transport": httpx.MockTransport(handler)}),
         ),
     ):
         result = await tool(reason=SECRET)
