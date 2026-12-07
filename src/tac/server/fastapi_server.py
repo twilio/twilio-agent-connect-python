@@ -14,7 +14,7 @@ import inspect
 import json
 import re
 from collections.abc import Awaitable, Callable
-from typing import TYPE_CHECKING, Any, TypeAlias
+from typing import TYPE_CHECKING, Any, TypeAlias, cast
 
 from tac.channels.base import BaseChannel
 from tac.channels.websocket_protocol import WebSocketDisconnectError
@@ -49,8 +49,23 @@ except ImportError as e:
 
 logger = get_logger(__name__)
 
-GetTAC: TypeAlias = Callable[[str], "Awaitable[TAC | None] | TAC | None"]
-"""Returns the TAC for an Account SID, or `None` when the account is not a tenant."""
+GetTAC: TypeAlias = Callable[..., "Awaitable[TAC | None] | TAC | None"]
+"""Returns the TAC for an Account SID, or `None` when the account is not a tenant.
+
+Called as `get_tac(account_sid)`, or `get_tac(account_sid, verify)` when it takes
+a second argument: `verify(auth_token)` checks the request's signature, so a
+TAC needn't be built for a forged request. `TACInstanceCache.get_tac` uses it.
+"""
+
+
+def _takes_signature_check(get_tac: GetTAC) -> bool:
+    try:
+        params = inspect.signature(get_tac).parameters.values()
+    except (TypeError, ValueError):
+        return False
+    positional = [p for p in params if p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD)]
+    return len(positional) >= 2 or any(p.kind is p.VAR_POSITIONAL for p in params)
+
 
 _ACCOUNT_SID_PATTERN = re.compile(r"^AC[0-9a-fA-F]{32}$")
 _VOICE_PATH_FIELDS = ("voice_websocket_path", "voice_action_path", "voice_call_event_path")
@@ -160,6 +175,7 @@ class TACFastAPIServer:
         self.tac = tac
         self.config = config or TACServerConfig.from_env()
         self.get_tac = get_tac
+        self._get_tac_verifies = get_tac is not None and _takes_signature_check(get_tac)
         self._background_tasks: set[asyncio.Task[None]] = set()
 
         voice_paths = {
@@ -421,13 +437,18 @@ class TACFastAPIServer:
 
     # ------------------------------------------------------------------ multi-tenant
 
-    async def _look_up_tenant(self, account_sid: str) -> TAC | None | str:
-        """The tenant's TAC, `None` for an unknown account, or `_UNAVAILABLE` /
-        `_WRONG_ACCOUNT` (logged here) when `get_tac` raised or returned another
-        account's TAC."""
+    async def _look_up_tenant(
+        self, account_sid: str, verify: Callable[[str], bool]
+    ) -> TAC | None | str:
+        """The tenant's TAC, `None` for an unknown account or a signature `verify`
+        rejected, or `_UNAVAILABLE` / `_WRONG_ACCOUNT` (logged here) when `get_tac`
+        raised or returned another account's TAC."""
         assert self.get_tac is not None
         try:
-            result = self.get_tac(account_sid)
+            if self._get_tac_verifies:
+                result = self.get_tac(account_sid, verify)
+            else:
+                result = self.get_tac(account_sid)
             tac = await result if inspect.isawaitable(result) else result
         except Exception as e:
             logger.error("get_tac failed", account_sid=account_sid, error_type=type(e).__name__)
@@ -487,20 +508,28 @@ class TACFastAPIServer:
                 content={"error": "Missing or invalid Account SID"}, status_code=400
             )
 
-        tac = await self._look_up_tenant(account_sid)
+        checked: dict[str, bool] = {}
+
+        def verify(auth_token: str) -> bool:
+            if auth_token not in checked:
+                checked[auth_token] = validate_twilio_webhook(request, auth_token, body)
+            return checked[auth_token]
+
+        tac = await self._look_up_tenant(account_sid, verify)
         if tac == _UNAVAILABLE:
             return JSONResponse(content={"error": "Service unavailable"}, status_code=503)
         if tac == _WRONG_ACCOUNT:
             return JSONResponse(content={"error": "Internal server error"}, status_code=500)
-        if tac is None:
+        signature_ok = tac is not None and verify(cast(TAC, tac).config.auth_token)
+        if tac is None and False not in checked.values():
             logger.warning("Unknown account", account_sid=account_sid)
             return JSONResponse(content=_FORBIDDEN_BODY, status_code=403)
-        assert isinstance(tac, TAC)
-        if not validate_twilio_webhook(request, tac.config.auth_token, body):
+        if not signature_ok:
             logger.warning(
                 "Invalid Twilio webhook signature", path=request.url.path, account_sid=account_sid
             )
             return JSONResponse(content=_FORBIDDEN_BODY, status_code=403)
+        assert isinstance(tac, TAC)
         mismatch = self._mismatched_voice_path(tac)
         if mismatch is not None:
             logger.error(
@@ -636,32 +665,37 @@ class TACFastAPIServer:
                 await websocket.close(code=1008, reason="Invalid signature")
                 return
 
-            tac = await self._look_up_tenant(account_sid)
+            url, params = _build_websocket_url_and_params(websocket)
+            full_url = f"{url}?{websocket.url.query}"
+            checked: dict[str, bool] = {}
+
+            def verify(auth_token: str) -> bool:
+                if auth_token not in checked:
+                    validator = RequestValidator(auth_token)
+                    # Twilio may sign the URL with its query folded into params,
+                    # or the full URL with no params; accept either.
+                    checked[auth_token] = signature_matches(
+                        validator, url, params, signature
+                    ) or signature_matches(validator, full_url, {}, signature)
+                return checked[auth_token]
+
+            tac = await self._look_up_tenant(account_sid, verify)
             if tac == _UNAVAILABLE or tac == _WRONG_ACCOUNT:
                 await websocket.close(code=1011, reason="Service unavailable")
                 return
-            if tac is None:
+            if tac is None and False not in checked.values():
                 logger.warning(
                     "WebSocket connection rejected: unknown account", account_sid=account_sid
                 )
                 await websocket.close(code=1008, reason="Invalid signature")
                 return
-            assert isinstance(tac, TAC)
-
-            url, params = _build_websocket_url_and_params(websocket)
-            validator = RequestValidator(tac.config.auth_token)
-            # Twilio may sign the URL with its query folded into params, or the
-            # full URL with no params; accept either.
-            full_url = f"{url}?{websocket.url.query}"
-            if not (
-                signature_matches(validator, url, params, signature)
-                or signature_matches(validator, full_url, {}, signature)
-            ):
+            if tac is None or not verify(cast(TAC, tac).config.auth_token):
                 logger.warning(
                     "WebSocket connection rejected: invalid signature", account_sid=account_sid
                 )
                 await websocket.close(code=1008, reason="Invalid signature")
                 return
+            assert isinstance(tac, TAC)
 
             vc = voice_of(tac)
             mismatch = self._mismatched_voice_path(tac)

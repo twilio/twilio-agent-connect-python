@@ -750,6 +750,50 @@ class TestWithInstanceCache:
         finally:
             await cache.shutdown()
 
+    def _voice_cache(self) -> tuple[Any, list[str]]:
+        built: list[str] = []
+
+        def configure(tac: TAC, sid: str, context: object) -> None:
+            built.append(sid)
+            tac.register_channel(VoiceChannel(tac))
+
+        cache = create_tac_instance_cache(
+            get_tac_configuration_for_account_sid=lambda sid: (
+                tenant_config(sid) if sid in TOKENS else None
+            ),
+            configure_tac_instance=configure,
+        )
+        return cache, built
+
+    @pytest.mark.asyncio
+    async def test_builds_no_tac_for_a_forged_request(self) -> None:
+        cache, built = self._voice_cache()
+        server = TACFastAPIServer(get_tac=cache.get_tac, config=TACServerConfig())
+        try:
+            with _capture_tac_logs() as records:
+                forged = await post_form(server, "/twiml", call_params(SID_A), TOKEN_B)
+            assert forged.status_code == 403
+            assert "Invalid Twilio webhook signature" in [r.getMessage() for r in records]
+            assert built == [] and cache.size == 0
+
+            signed = await post_form(server, "/twiml", call_params(SID_A), TOKEN_A)
+            assert signed.status_code == 200
+            assert built == [SID_A]
+        finally:
+            await cache.shutdown()
+
+    def test_builds_no_tac_for_a_forged_websocket(self) -> None:
+        cache, built = self._voice_cache()
+        server = TACFastAPIServer(get_tac=cache.get_tac, config=TACServerConfig())
+        signature = ws_signature(TOKEN_B, "ws://testserver/ws", {"accountSid": SID_A})
+        with pytest.raises(WebSocketDisconnect) as closed:
+            with TestClient(server.app).websocket_connect(
+                f"/ws?accountSid={SID_A}", headers={"x-twilio-signature": signature}
+            ):
+                pass
+        assert closed.value.code == 1008
+        assert built == [] and cache.size == 0
+
 
 # --------------------------------------------------------------------------- single tenant
 
