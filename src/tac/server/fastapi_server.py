@@ -497,7 +497,9 @@ class TACFastAPIServer:
             return JSONResponse(content=_FORBIDDEN_BODY, status_code=403)
         assert isinstance(tac, TAC)
         if not validate_twilio_webhook(request, tac.config.auth_token, body):
-            logger.warning("Invalid Twilio webhook signature", path=request.url.path)
+            logger.warning(
+                "Invalid Twilio webhook signature", path=request.url.path, account_sid=account_sid
+            )
             return JSONResponse(content=_FORBIDDEN_BODY, status_code=403)
         mismatch = self._mismatched_voice_path(tac)
         if mismatch is not None:
@@ -628,7 +630,9 @@ class TACFastAPIServer:
                 return
             signature = websocket.headers.get("x-twilio-signature")
             if not signature:
-                logger.warning("WebSocket connection rejected: missing signature")
+                logger.warning(
+                    "WebSocket connection rejected: missing signature", account_sid=account_sid
+                )
                 await websocket.close(code=1008, reason="Invalid signature")
                 return
 

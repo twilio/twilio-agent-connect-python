@@ -226,6 +226,10 @@ class TestInboundCallTwiml:
         messages = [r.getMessage() for r in records]
         assert "Unknown account" in messages
         assert "Invalid Twilio webhook signature" in messages
+        bad_signature = next(
+            r for r in records if r.getMessage() == "Invalid Twilio webhook signature"
+        )
+        assert bad_signature.account_sid == SID_A
 
     @pytest.mark.asyncio
     async def test_returns_400_when_the_account_sid_is_missing(self) -> None:
