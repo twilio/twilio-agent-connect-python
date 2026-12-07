@@ -29,3 +29,24 @@ def test_host_and_port_come_from_the_environment(monkeypatch: pytest.MonkeyPatch
     monkeypatch.setenv("TAC_SETUP_PORT", "9090")
 
     assert run_wizard(monkeypatch) == {"host": "0.0.0.0", "port": 9090}
+
+
+@pytest.mark.parametrize(
+    ("host", "url"),
+    [
+        ("127.0.0.1", "http://localhost:8080"),
+        ("0.0.0.0", "http://localhost:8080"),
+        ("::", "http://localhost:8080"),
+        ("192.168.1.10", "http://192.168.1.10:8080"),
+        ("fd00::10", "http://[fd00::10]:8080"),
+    ],
+)
+def test_prints_a_url_that_reaches_the_bound_host(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], host: str, url: str
+) -> None:
+    monkeypatch.setenv("TAC_SETUP_HOST", host)
+    monkeypatch.delenv("TAC_SETUP_PORT", raising=False)
+
+    run_wizard(monkeypatch)
+
+    assert f"Open {url} in your browser" in capsys.readouterr().out

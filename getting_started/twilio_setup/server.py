@@ -1236,6 +1236,10 @@ if __name__ == "__main__":
     # TAC_SETUP_HOST=0.0.0.0 to reach it from outside a container or VM.
     host = os.environ.get("TAC_SETUP_HOST", "127.0.0.1")
 
+    url_host = "localhost" if host in ("0.0.0.0", "::", "127.0.0.1", "::1") else host
+    if ":" in url_host:
+        url_host = f"[{url_host}]"
+
     print("Starting TAC Quickstart Setup Server...")
-    print(f"Open http://localhost:{port} in your browser")
+    print(f"Open http://{url_host}:{port} in your browser")
     uvicorn.run(app, host=host, port=port)
