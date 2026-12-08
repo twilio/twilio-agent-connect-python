@@ -348,5 +348,7 @@ class TwiMLBuilderConversationRelay(TwiMLBuilderBase):
         # because every layer above this one is already exhausted.
         domain = self.tac_config.voice_callback_domain
         if domain:
-            return f"https://{domain}{self.tac_config.voice_action_path}"
+            return self.tac_config.tag_callback_url(
+                f"https://{domain}{self.tac_config.voice_action_path}"
+            )
         return None

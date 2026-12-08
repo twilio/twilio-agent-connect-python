@@ -2,7 +2,8 @@ import asyncio
 import functools
 import inspect
 from collections.abc import Awaitable, Callable
-from typing import Any
+from time import monotonic as _monotonic
+from typing import TYPE_CHECKING, Any
 
 from pydantic import ValidationError
 
@@ -21,6 +22,9 @@ from tac.models.tac import TACMemoryResponse
 from tac.models.voice import InterruptMessage
 from tac.utils.expiring_dict import ExpiringDict
 from tac.utils.redaction import mask_address
+
+if TYPE_CHECKING:
+    from tac.channels.base import BaseChannel
 
 #: How long a participant lookup is shared between the channels handling one
 #: CO webhook. Long enough to span a fan-out and its retries, short enough
@@ -144,6 +148,83 @@ class TAC:
         self._participant_lookups: ExpiringDict[asyncio.Future[list[ParticipantResponse]]] = (
             ExpiringDict(ttl_seconds=_SHARED_PARTICIPANTS_TTL_SECONDS)
         )
+
+        self._channels: dict[str, BaseChannel] = {}
+        self._open_activities = 0
+        self._idle_since = _monotonic()
+
+    def _enable_account_sid_in_callback_urls(self) -> None:
+        """Add `accountSid` to the callback URLs this TAC mints.
+
+        Called by the multi-tenant `TACFastAPIServer` and
+        `create_tac_instance_cache()`, which route callbacks by that tag.
+        """
+        self.config._account_sid_in_callback_urls = True
+
+    def register_channel(self, channel: "BaseChannel") -> None:
+        """Register a channel built for this TAC, so a server can find it.
+
+        A multi-tenant `TACFastAPIServer` serves each account's requests with
+        the channels registered on that account's TAC. Registering the same
+        channel again does nothing.
+
+        Raises:
+            ValueError: If the channel was built for another TAC, or another
+                channel of the same kind is already registered.
+        """
+        if channel.tac is not self:
+            raise ValueError("Channel was built for another TAC instance")
+        # Not get_channel_name(): Media Streams voice providers return a
+        # transport label there, but every voice channel must register as VOICE.
+        name = channel._co_channel.upper()
+        existing = self._channels.get(name)
+        if existing is channel:
+            return
+        if existing is not None:
+            raise ValueError(f"A {name} channel is already registered on this TAC")
+        self._channels[name] = channel
+
+    def get_channel(self, name: str) -> "BaseChannel | None":
+        """The registered channel named `name` (`"SMS"`, `"VOICE"`, ...), case-insensitive."""
+        return self._channels.get(name.upper())
+
+    @property
+    def channels(self) -> "tuple[BaseChannel, ...]":
+        """Registered channels, in registration order."""
+        return tuple(self._channels.values())
+
+    def track_activity(self) -> Callable[[], None]:
+        """Mark this TAC busy until the returned function is called.
+
+        A multi-tenant server holds one for each request and each open voice
+        WebSocket, so the instance cache never evicts a TAC in use. Calling
+        the release more than once has no effect.
+        """
+        self._open_activities += 1
+        released = False
+
+        def release() -> None:
+            nonlocal released
+            if released:
+                return
+            released = True
+            self._open_activities -= 1
+            if self._open_activities == 0:
+                self._idle_since = _monotonic()
+
+        return release
+
+    def is_idle(self) -> bool:
+        """True when no activity from `track_activity` is open."""
+        return self._open_activities == 0
+
+    @property
+    def last_active_at(self) -> float:
+        """`time.monotonic()` when this TAC was last in use.
+
+        Now while busy, else when it went idle.
+        """
+        return self._idle_since if self.is_idle() else _monotonic()
 
     def is_orchestrator_enabled(self) -> bool:
         """True if TAC is configured with Conversation Orchestrator (not relay-only mode)."""
