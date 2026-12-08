@@ -1231,6 +1231,15 @@ async def delete_conversation_configuration(request: Request) -> dict:
 if __name__ == "__main__":
     import uvicorn
 
+    port = int(os.environ.get("TAC_SETUP_PORT", "8080"))
+    # Loopback only by default: the page takes account credentials over plain HTTP. Set
+    # TAC_SETUP_HOST=0.0.0.0 to reach it from outside a container or VM.
+    host = os.environ.get("TAC_SETUP_HOST", "127.0.0.1")
+
+    url_host = "localhost" if host in ("0.0.0.0", "::", "127.0.0.1", "::1") else host
+    if ":" in url_host:
+        url_host = f"[{url_host}]"
+
     print("Starting TAC Quickstart Setup Server...")
-    print("Open http://localhost:8080 in your browser")
-    uvicorn.run(app, host="0.0.0.0", port=8080)
+    print(f"Open http://{url_host}:{port} in your browser")
+    uvicorn.run(app, host=host, port=port)
