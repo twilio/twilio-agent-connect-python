@@ -42,6 +42,10 @@ class InjectedToolArg:
     Tool arguments annotated with this class are not included in the tool
     schema sent to language models and are instead injected during execution.
 
+    The value set through `TACTool.configure_injection()` always wins. A value a
+    caller or model passes for an injected parameter at call time is dropped with
+    a warning, whether or not the parameter was configured.
+
     Inspired by LangChain's InjectedToolArg pattern.
 
     Example:
@@ -235,7 +239,9 @@ class TACTool:
         Handles both sync and async implementations transparently.
 
         Args:
-            **kwargs: Arguments provided by the LLM or caller
+            **kwargs: Arguments provided by the LLM or caller. Values for injected
+                parameters are dropped with a warning; those come only from
+                `configure_injection()`.
 
         Returns:
             Result from the tool's implementation
