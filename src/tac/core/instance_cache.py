@@ -89,6 +89,9 @@ class _Slot:
     lookup: asyncio.Task[_Lookup | None]
     build: asyncio.Task[TAC] | None = None
     waiters: int = 0
+    # Set once a caller that needs no signature check (a direct call or
+    # `warm`) joins. Only then may a failed lookup back the account off.
+    trusted: bool = False
 
 
 @dataclass
@@ -180,7 +183,8 @@ class TACInstanceCache(Generic[ContextT]):
 
         Raises:
             RuntimeError: While the account is backing off after a failed build,
-                or after `shutdown()`.
+                or after `shutdown()`. A resolver failure backs off only a call
+                made without `verify`.
             Exception: Whatever the resolver, `TAC` or `configure_tac_instance`
                 raised, for the request that ran the failed build.
         """
@@ -210,6 +214,8 @@ class TACInstanceCache(Generic[ContextT]):
 
         slot = self._slots.get(account_sid) or self._open_slot(account_sid)
         slot.waiters += 1
+        if verify is None:
+            slot.trusted = True
         try:
             # Shielded so a cancelled request doesn't cancel the lookup or
             # build other requests for the account are waiting on.
@@ -275,8 +281,17 @@ class TACInstanceCache(Generic[ContextT]):
 
     def _open_slot(self, account_sid: str) -> _Slot:
         generation = self._generations.get(account_sid, 0)
+        slot: _Slot
+        # A lookup runs before any signature check, so a forged request can
+        # trigger one. Its failure backs the account off only for a trusted
+        # caller; otherwise forged traffic could lock out the real tenant.
         lookup = asyncio.get_running_loop().create_task(
-            self._guarded(account_sid, generation, self._look_up(account_sid, generation))
+            self._guarded(
+                account_sid,
+                generation,
+                self._look_up(account_sid, generation),
+                backs_off=lambda: slot.trusted,
+            )
         )
         lookup.add_done_callback(_retrieve_exception)
         slot = _Slot(lookup=lookup)
@@ -302,13 +317,19 @@ class TACInstanceCache(Generic[ContextT]):
         if self._slots.get(account_sid) is slot:
             del self._slots[account_sid]
 
-    async def _guarded(self, account_sid: str, generation: int, step: Awaitable[_T]) -> _T:
+    async def _guarded(
+        self,
+        account_sid: str,
+        generation: int,
+        step: Awaitable[_T],
+        backs_off: Callable[[], bool] = lambda: True,
+    ) -> _T:
         """Run a lookup or build with the account in log context, backing off if it fails."""
         with log_context(account_sid=account_sid):
             try:
                 return await step
             except Exception as error:
-                if not self._closed and self._is_current(account_sid, generation):
+                if not self._closed and self._is_current(account_sid, generation) and backs_off():
                     self._record_failure(account_sid, error)
                 raise
 

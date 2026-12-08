@@ -425,6 +425,36 @@ class TestSignatureCheck:
         await cache.shutdown()
 
     @pytest.mark.asyncio
+    async def test_a_failed_lookup_for_a_checked_request_does_not_back_off(
+        self, clock: Any
+    ) -> None:
+        cache, tenants, _ = make_cache()
+        tenants.fail[SID_A] = RuntimeError("throttled")
+        with pytest.raises(RuntimeError, match="throttled"):
+            await cache.get_tac(SID_A, lambda token: False)
+        del tenants.fail[SID_A]
+        await get_verified(cache, SID_A, lambda token: True)
+        await cache.shutdown()
+
+    @pytest.mark.asyncio
+    async def test_a_failed_lookup_backs_off_when_a_trusted_call_shares_it(
+        self, clock: Any
+    ) -> None:
+        cache, tenants, _ = make_cache()
+        tenants.gate = asyncio.Event()
+        tenants.fail[SID_A] = RuntimeError("down")
+        checked = asyncio.ensure_future(cache.get_tac(SID_A, lambda token: True))
+        trusted = asyncio.ensure_future(cache.get_tac(SID_A))
+        await asyncio.sleep(0)
+        tenants.gate.set()
+        for request in (checked, trusted):
+            with pytest.raises(RuntimeError, match="down"):
+                await request
+        with pytest.raises(RuntimeError, match="backing off"):
+            await cache.get_tac(SID_A, lambda token: True)
+        await cache.shutdown()
+
+    @pytest.mark.asyncio
     async def test_checks_requests_that_arrive_during_the_build(self, clock: Any) -> None:
         started = asyncio.Event()
         finish = asyncio.Event()

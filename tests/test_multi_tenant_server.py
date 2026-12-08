@@ -661,12 +661,13 @@ class TestWebSocket:
 
     def test_closes_with_1011_for_another_accounts_tac(self) -> None:
         tac_b = make_tac(SID_B)
-        server = TACFastAPIServer(get_tac=lambda sid: tac_b, config=TACServerConfig())
+        server = TACFastAPIServer(get_tac=lambda sid, verify: tac_b, config=TACServerConfig())
         signature = ws_signature(TOKEN_B, "ws://testserver/ws", {"accountSid": SID_A})
-        with pytest.raises(WebSocketDisconnect) as closed:
+        with _capture_tac_logs() as records, pytest.raises(WebSocketDisconnect) as closed:
             with self._connect(server, SID_A, signature):
                 pass
         assert closed.value.code == 1011
+        assert "get_tac returned another account's TAC" in [r.getMessage() for r in records]
 
     def test_closes_with_1011_for_a_tenant_with_no_voice_channel(self) -> None:
         server = make_server(Tenants(make_tac(SID_A, voice=False)))
