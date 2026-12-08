@@ -38,91 +38,87 @@ def _extract_profile_ids(operator_result: "OperatorResult") -> list[str]:
     return profile_ids
 
 
-def _generate_content(operator_result: "OperatorResult") -> str | None:
+def _to_json(value: Any) -> str:
+    """Serialize `value` as compact JSON, matching JavaScript's `JSON.stringify`."""
+    return json.dumps(value, separators=(",", ":"), ensure_ascii=False)
+
+
+def _non_empty_string(value: Any) -> str | None:
+    """Return `value` trimmed, or None when it is not a string or is blank."""
+    if isinstance(value, str) and value.strip():
+        return value.strip()
+    return None
+
+
+def _summaries_from_json(result: dict[str, Any]) -> list[str]:
     """
-    Generate content string from the operator result based on output format.
+    Read summaries from a JSON operator result.
+
+    Supported shapes:
+
+    - `{"summaries": [...]}`: one summary per item, where an item is a string or
+      `{"summary": "..."}`
+    - `{"summary": "..."}`: one summary
+    - any other non-empty object: stored whole, as its JSON text
+
+    Args:
+        result: The JSON result object, following the operator's output schema
+
+    Returns:
+        List of summary content strings; empty when there is no content
+    """
+    summaries = result.get("summaries")
+    if isinstance(summaries, list):
+        contents: list[str] = []
+        for item in summaries:
+            content = _non_empty_string(item.get("summary") if isinstance(item, dict) else item)
+            if content:
+                contents.append(content)
+        return contents
+
+    single = _non_empty_string(result.get("summary"))
+    if single:
+        return [single]
+
+    return [_to_json(result)] if result else []
+
+
+def _extract_summaries(operator_result: "OperatorResult") -> list[str]:
+    """
+    Extract the summaries to store from an operator result.
+
+    `result` takes the shape its output format gives it in the Intelligence v3 API:
+
+    - `TEXT`: `{"text": "..."}`, stored as one summary
+    - `JSON`: an object following the operator's output schema (see `_summaries_from_json`)
+    - `CLASSIFICATION`: `{"label": "..."}`, stored as one summary
+    - `EXTRACTION`: `{"entities": [{"text": ..., "label": ...}]}`, stored as the
+      entities' JSON text
 
     Args:
         operator_result: The individual operator result
 
     Returns:
-        The content string or None if unable to extract
+        List of summary content strings; empty when the result has no content
     """
-    output_format = operator_result.output_format.upper()
     result = operator_result.result
+    if not isinstance(result, dict):
+        return []
 
-    # Handle different result formats
-    if output_format == "JSON":
-        # For JSON format, extract payload
-        if isinstance(result, dict):
-            if "payload" in result:
-                return str(result["payload"])
-            # Handle nested union structure
-            if "com.twilio.cai.intelligence.JSONResult" in result:
-                nested = result["com.twilio.cai.intelligence.JSONResult"]
-                if isinstance(nested, dict) and "payload" in nested:
-                    return str(nested["payload"])
-        return json.dumps(result) if result else None
-
+    output_format = operator_result.output_format
+    content: str | None = None
+    if output_format == "TEXT":
+        content = _non_empty_string(result.get("text"))
+    elif output_format == "JSON":
+        return _summaries_from_json(result)
     elif output_format == "CLASSIFICATION":
-        if isinstance(result, dict) and "label" in result:
-            return str(result["label"])
-        return str(result) if result else None
-
+        content = _non_empty_string(result.get("label"))
     elif output_format == "EXTRACTION":
-        if isinstance(result, dict) and "entities" in result:
-            return json.dumps(result["entities"])
-        return json.dumps(result) if result else None
+        entities = result.get("entities")
+        if isinstance(entities, list) and entities:
+            content = _to_json(entities)
 
-    elif output_format in ("TEXT", "GENERATION"):
-        if isinstance(result, dict) and "result" in result:
-            return str(result["result"])
-        return str(result) if result else None
-
-    # Fallback: serialize result as JSON
-    return json.dumps(result) if result else None
-
-
-def _parse_summaries_content(json_content: str) -> list[str]:
-    """
-    Parse JSON content to extract individual summary contents.
-
-    Supported formats:
-    1. Array: {"summaries": [{"summary": "..."}, {"summary": "..."}]}
-    2. Single: {"summary": "..."}
-    3. Fallback: Treat raw content as single summary
-
-    Args:
-        json_content: The JSON content string
-
-    Returns:
-        List of summary content strings
-    """
-    try:
-        payload = json.loads(json_content)
-
-        # Try array format first
-        if isinstance(payload, dict) and "summaries" in payload:
-            summaries = payload["summaries"]
-            if isinstance(summaries, list):
-                contents = []
-                for summary in summaries:
-                    if isinstance(summary, dict) and summary.get("summary"):
-                        contents.append(str(summary["summary"]))
-                if contents:
-                    return contents
-
-        # Try single summary format
-        if isinstance(payload, dict) and "summary" in payload:
-            summary_content = payload["summary"]
-            if summary_content:
-                return [str(summary_content)]
-
-    except (json.JSONDecodeError, TypeError):
-        pass
-
-    # Fallback: treat entire content as single summary
-    return [json_content] if json_content else []
+    return [content] if content else []
 
 
 class OperatorResultProcessor:
@@ -183,8 +179,8 @@ class OperatorResultProcessor:
         1. Parses the payload into an OperatorResultEvent (Pydantic validates required fields)
         2. Applies filtering logic based on intelligence configuration ID and operator SIDs
         3. Iterates over operator_results array
-        4. For each operator result: filters by operator SID, then generates
-           content and extracts profile IDs
+        4. For each operator result: filters by operator SID, then extracts
+           summaries (by output format) and profile IDs
         5. Creates conversation summaries in Conversation Memory
 
         Args:
@@ -307,9 +303,8 @@ class OperatorResultProcessor:
                 skip_reason="Operator SID mismatch",
             )
 
-        # Generate content from result
-        content = _generate_content(operator_result)
-        if not content:
+        summary_contents = _extract_summaries(operator_result)
+        if not summary_contents:
             self.logger.info(f"Skipping operator result {operator_result.id} with empty content")
             return OperatorProcessingResult(
                 success=True,
@@ -330,7 +325,7 @@ class OperatorResultProcessor:
         return await self._process_summary_event(
             event=event,
             operator_result=operator_result,
-            content=content,
+            summary_contents=summary_contents,
             profile_ids=profile_ids,
         )
 
@@ -338,7 +333,7 @@ class OperatorResultProcessor:
         self,
         event: OperatorResultEvent,
         operator_result: "OperatorResult",
-        content: str,
+        summary_contents: list[str],
         profile_ids: list[str],
     ) -> OperatorProcessingResult:
         """
@@ -347,24 +342,12 @@ class OperatorResultProcessor:
         Args:
             event: The parent webhook event (for conversation_id)
             operator_result: The individual operator result
-            content: The generated content string
+            summary_contents: The summaries to create for each profile
             profile_ids: List of profile IDs to create summaries for
 
         Returns:
             OperatorProcessingResult with status and count
         """
-        # Parse summaries from content
-        summary_contents = _parse_summaries_content(content)
-
-        if not summary_contents:
-            self.logger.info(f"No summaries to create from operator result {operator_result.id}")
-            return OperatorProcessingResult(
-                success=True,
-                event_type="summary",
-                skipped=True,
-                skip_reason="No summary content found",
-            )
-
         created_count = 0
         errors: list[str] = []
 

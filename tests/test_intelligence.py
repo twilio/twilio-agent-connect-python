@@ -8,8 +8,7 @@ import pytest
 from tac.intelligence.operator_result_processor import (
     OperatorResultProcessor,
     _extract_profile_ids,
-    _generate_content,
-    _parse_summaries_content,
+    _extract_summaries,
 )
 from tac.models.intelligence import (
     ClassificationResult,
@@ -51,7 +50,7 @@ def make_valid_event(
     This returns the new structure with operatorResults array.
     """
     if result is None:
-        result = {"payload": '{"observations": [{"content": "Test observation"}]}'}
+        result = {"observations": [{"content": "Test observation"}]}
 
     return {
         "accountId": "AC00000000000000000000000000000000",
@@ -100,7 +99,7 @@ def make_operator_result(
 ) -> dict[str, Any]:
     """Create a valid operator result payload for testing helper functions."""
     if result is None:
-        result = {"payload": '{"observations": [{"content": "Test observation"}]}'}
+        result = {"observations": [{"content": "Test observation"}]}
 
     return {
         "id": "intelligence_operatorresult_0123456789abcdefghijklmno",
@@ -309,65 +308,68 @@ class TestProfileExtraction:
         assert len(profile_ids) == 0
 
 
-class TestContentGeneration:
-    """Test content generation from operator results."""
+def extract(output_format: str, result: Any) -> list[str]:
+    """Run `_extract_summaries` on an operator result with the given format and result."""
+    from tac.models.intelligence import OperatorResult
 
-    def test_generate_content_json(self):
-        """Test JSON content generation."""
-        from tac.models.intelligence import OperatorResult
-
-        payload = make_operator_result(
-            result={"payload": '{"observations": [{"content": "test"}]}'}
-        )
-        op_result = OperatorResult(**payload)
-        content = _generate_content(op_result)
-        assert content == '{"observations": [{"content": "test"}]}'
-
-    def test_generate_content_classification(self):
-        """Test classification content generation."""
-        from tac.models.intelligence import OperatorResult
-
-        payload = make_operator_result(result={"label": "positive"})
-        payload["outputFormat"] = "CLASSIFICATION"
-        op_result = OperatorResult(**payload)
-        content = _generate_content(op_result)
-        assert content == "positive"
-
-    def test_generate_content_text(self):
-        """Test text generation content."""
-        from tac.models.intelligence import OperatorResult
-
-        payload = make_operator_result(result={"result": "Generated text content"})
-        payload["outputFormat"] = "TEXT"
-        op_result = OperatorResult(**payload)
-        content = _generate_content(op_result)
-        assert content == "Generated text content"
+    payload = make_operator_result(result=result)
+    payload["outputFormat"] = output_format
+    return _extract_summaries(OperatorResult(**payload))
 
 
-class TestContentParsing:
-    """Test summary content parsing."""
+class TestSummaryExtraction:
+    """Test summary extraction by output format (Intelligence v3 result shapes)."""
 
-    def test_parse_summaries_array_format(self):
-        """Test parsing summaries array format."""
-        json_content = '{"summaries": [{"summary": "sum1"}, {"summary": "sum2"}]}'
-        contents = _parse_summaries_content(json_content)
-        assert len(contents) == 2
-        assert contents[0] == "sum1"
-        assert contents[1] == "sum2"
+    def test_text_reads_text_field(self):
+        assert extract("TEXT", {"text": "  The customer asked about billing.  "}) == [
+            "The customer asked about billing."
+        ]
 
-    def test_parse_summaries_single_format(self):
-        """Test parsing single summary format."""
-        json_content = '{"summary": "Single summary content"}'
-        contents = _parse_summaries_content(json_content)
-        assert len(contents) == 1
-        assert contents[0] == "Single summary content"
+    def test_classification_reads_label(self):
+        assert extract("CLASSIFICATION", {"label": "positive"}) == ["positive"]
 
-    def test_parse_summaries_fallback(self):
-        """Test summaries fallback to raw content."""
-        json_content = "Raw summary content"
-        contents = _parse_summaries_content(json_content)
-        assert len(contents) == 1
-        assert contents[0] == "Raw summary content"
+    def test_extraction_stores_entities_as_json(self):
+        entities = [{"text": "John", "label": "PERSON"}]
+        assert extract("EXTRACTION", {"entities": entities}) == [
+            '[{"text":"John","label":"PERSON"}]'
+        ]
+
+    def test_json_summaries_string_items(self):
+        assert extract("JSON", {"summaries": ["First", " Second ", "", 3]}) == [
+            "First",
+            "Second",
+        ]
+
+    def test_json_summaries_object_items(self):
+        result = {"summaries": [{"summary": "sum1"}, {"summary": "sum2"}, {"summary": ""}]}
+        assert extract("JSON", result) == ["sum1", "sum2"]
+
+    def test_json_single_summary(self):
+        assert extract("JSON", {"summary": "Single summary content"}) == ["Single summary content"]
+
+    def test_json_custom_fields_stored_whole(self):
+        result = {"topic": "billing", "note": "café"}
+        assert extract("JSON", result) == ['{"topic":"billing","note":"café"}']
+
+    @pytest.mark.parametrize(
+        ("output_format", "result"),
+        [
+            ("TEXT", {"text": ""}),
+            ("TEXT", {"text": "   "}),
+            ("TEXT", {}),
+            ("JSON", {}),
+            ("JSON", {"summaries": []}),
+            ("JSON", {"summaries": ["", {"summary": "  "}]}),
+            ("CLASSIFICATION", {"label": ""}),
+            ("EXTRACTION", {"entities": []}),
+            ("TEXT", "not a dict"),
+            ("UNKNOWN", {"text": "ignored"}),
+            ("text", {"text": "formats are case-sensitive"}),
+            ("GENERATION", {"result": "not in the spec"}),
+        ],
+    )
+    def test_empty_or_unsupported_yields_nothing(self, output_format, result):
+        assert extract(output_format, result) == []
 
 
 class TestOperatorResultProcessor:
@@ -402,7 +404,7 @@ class TestOperatorResultProcessor:
         payload = make_valid_event(
             operator_friendly_name="Summary Extractor",
             operator_id=VALID_SUMMARY_OPERATOR_SID,
-            result={"payload": '{"summary": "Test summary"}'},
+            result={"summary": "Test summary"},
         )
         # executionDetails is now nested inside operatorResults
         payload["operatorResults"][0]["executionDetails"]["participants"] = []
@@ -418,13 +420,99 @@ class TestOperatorResultProcessor:
         payload = make_valid_event(
             operator_friendly_name="Summary Extractor",
             operator_id=VALID_SUMMARY_OPERATOR_SID,
-            result={"payload": ""},
+            result={},
         )
         result = await processor.process_event(payload)
 
         assert result.success is True
         assert result.skipped is True
         assert "empty content" in result.skip_reason
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("output_format", "result"),
+        [
+            ("TEXT", {"text": "  "}),
+            ("JSON", {}),
+            ("JSON", {"summaries": []}),
+            ("CLASSIFICATION", {"label": ""}),
+            ("EXTRACTION", {"entities": []}),
+        ],
+    )
+    async def test_process_event_skips_empty_content_by_format(
+        self, processor, mock_memory_client, output_format, result
+    ):
+        """Empty content in any output format is skipped without writing."""
+        payload = make_valid_event(operator_id=VALID_SUMMARY_OPERATOR_SID, result=result)
+        payload["operatorResults"][0]["outputFormat"] = output_format
+        result_obj = await processor.process_event(payload)
+
+        assert result_obj.success is True
+        assert result_obj.skipped is True
+        assert result_obj.created_count == 0
+        mock_memory_client.create_conversation_summaries.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_process_event_real_text_summary_payload(self, processor, mock_memory_client):
+        """A Rule Execution webhook from the prebuilt Summary operator stores its text."""
+        payload = {
+            "accountId": "AC00000000000000000000000000000000",
+            "conversationId": VALID_CONV_ID,
+            "intelligenceConfiguration": {
+                "id": VALID_CONFIG_ID,
+                "displayName": "tac-test",
+                "version": 3,
+                "ruleId": "intelligence_rule_0123456789abcdefghijklmno",
+            },
+            "operatorResults": [
+                {
+                    "id": "intelligence_operatorresult_0123456789abcdefghijklmno",
+                    "operator": {
+                        "id": VALID_SUMMARY_OPERATOR_SID,
+                        "displayName": "Summary",
+                        "version": 6,
+                        "parameters": {},
+                    },
+                    "outputFormat": "TEXT",
+                    "result": {"text": "The customer asked to reschedule their delivery."},
+                    "dateCreated": "2026-12-08T10:30:45Z",
+                    "referenceIds": ["CA00000000000000000000000000000000"],
+                    "executionDetails": {
+                        "trigger": {"on": "ON_DEMAND", "timestamp": "2026-12-08T10:30:40Z"},
+                        "communications": {
+                            "first": "conv_communication_0123456789abcdefghijklmn1",
+                            "last": "conv_communication_0123456789abcdefghijklmn2",
+                        },
+                        "channels": ["SMS", "VOICE"],
+                        "participants": [
+                            {
+                                "id": "conv_participant_0123456789abcdefghijklmn1",
+                                "profileId": VALID_PROFILE_ID,
+                                "type": "CUSTOMER",
+                            },
+                            {
+                                "id": "conv_participant_0123456789abcdefghijklmn2",
+                                "profileId": None,
+                                "type": "AGENT",
+                            },
+                        ],
+                        "resolvedContext": {"memory": None, "knowledge": None},
+                    },
+                    "metadata": {"system": {"latencyMs": 12612, "inputTruncated": False}},
+                }
+            ],
+        }
+        result = await processor.process_event(payload)
+
+        assert result.success is True
+        assert result.created_count == 1
+        mock_memory_client.create_conversation_summaries.assert_called_once()
+        kwargs = mock_memory_client.create_conversation_summaries.call_args.kwargs
+        assert kwargs["profile_id"] == VALID_PROFILE_ID
+        assert kwargs["summaries"][0]["content"] == (
+            "The customer asked to reschedule their delivery."
+        )
+        assert kwargs["summaries"][0]["conversationId"] == VALID_CONV_ID
 
     @pytest.mark.asyncio
     async def test_non_summary_operator_does_not_fail_event(self, processor, mock_memory_client):
@@ -443,9 +531,7 @@ class TestOperatorResultProcessor:
         self, processor, mock_memory_client
     ):
         """Observation auto-creation was removed; matching events are skipped."""
-        payload = make_valid_event(
-            result={"payload": '{"observations": [{"content": "Test observation"}]}'}
-        )
+        payload = make_valid_event(result={"observations": [{"content": "Test observation"}]})
         result = await processor.process_event(payload)
 
         assert result.success is True
@@ -458,7 +544,7 @@ class TestOperatorResultProcessor:
         payload = make_valid_event(
             operator_friendly_name="Summary Extractor",
             operator_id=VALID_SUMMARY_OPERATOR_SID,
-            result={"payload": '{"summary": "Test summary content"}'},
+            result={"summary": "Test summary content"},
         )
         result = await processor.process_event(payload)
 
@@ -514,7 +600,7 @@ class TestOperatorResultProcessor:
         payload = make_valid_event(
             operator_friendly_name="Summary Extractor",
             operator_id=VALID_SUMMARY_OPERATOR_SID,
-            result={"payload": '{"summary": "Test summary"}'},
+            result={"summary": "Test summary"},
         )
         # executionDetails is now nested inside operatorResults
         payload["operatorResults"][0]["executionDetails"]["participants"] = [
@@ -542,7 +628,7 @@ class TestOperatorResultProcessor:
         payload = make_valid_event(
             operator_friendly_name="Summary Extractor",
             operator_id=VALID_SUMMARY_OPERATOR_SID,
-            result={"payload": '{"summary": "Test summary"}'},
+            result={"summary": "Test summary"},
         )
         result = await processor.process_event(payload)
 
@@ -574,7 +660,7 @@ class TestOperatorResultProcessor:
             operator_friendly_name="Summary Extractor",
             operator_id=VALID_SUMMARY_OPERATOR_SID,
             memory_store_id=VALID_STORE_ID,
-            result={"payload": '{"summary": "Test summary"}'},
+            result={"summary": "Test summary"},
         )
         result = await processor.process_event(payload)
 
@@ -590,7 +676,7 @@ class TestOperatorResultProcessor:
             operator_id=VALID_SUMMARY_OPERATOR_SID,
             friendly_name=f"CONVERSATION_MEMORY_{VALID_STORE_ID}",
             memory_store_id=None,
-            result={"payload": '{"summary": "Test summary"}'},
+            result={"summary": "Test summary"},
         )
         # Remove memory_store_id
         del payload["memoryStoreId"]
