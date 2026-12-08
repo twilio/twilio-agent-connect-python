@@ -9,6 +9,7 @@ import inspect
 import json
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
+from types import UnionType
 from typing import (
     TYPE_CHECKING,
     Annotated,
@@ -21,11 +22,16 @@ from typing import (
 from pydantic import TypeAdapter
 from pydantic_core import to_jsonable_python
 
+from tac.core.logging import get_logger
+
 if TYPE_CHECKING:
     # Typing-only soft dep: `openai-agents` is optional at runtime. The ignore
     # silences strict-mode downstream mypy when the package isn't installed
     # (and is a no-op when it is — `unused-ignore` covers both environments).
     from agents import FunctionTool  # type: ignore[import-not-found,unused-ignore]
+
+
+logger = get_logger(__name__)
 
 
 # Marker class for injected tool arguments
@@ -35,6 +41,10 @@ class InjectedToolArg:
 
     Tool arguments annotated with this class are not included in the tool
     schema sent to language models and are instead injected during execution.
+
+    The value set through `TACTool.configure_injection()` always wins. A value a
+    caller or model passes for an injected parameter at call time is dropped with
+    a warning, whether or not the parameter was configured.
 
     Inspired by LangChain's InjectedToolArg pattern.
 
@@ -229,13 +239,25 @@ class TACTool:
         Handles both sync and async implementations transparently.
 
         Args:
-            **kwargs: Arguments provided by the LLM or caller
+            **kwargs: Arguments provided by the LLM or caller. Values for injected
+                parameters are dropped with a warning; those come only from
+                `configure_injection()`.
 
         Returns:
             Result from the tool's implementation
         """
-        # Merge LLM-provided args with injected args
-        all_args: dict[str, object] = {**self._injected_args, **kwargs}
+        # Injected parameters are hidden from the model, so any value it sends for
+        # one is untrusted (e.g. another customer's profile_id) and must be dropped.
+        dropped = sorted(name for name in kwargs if name in self._injected_param_types)
+        if dropped:
+            logger.warning(
+                f"Tool '{self.name}' ignored caller-supplied values for injected "
+                f"parameters: {dropped}"
+            )
+        all_args: dict[str, object] = {
+            **{k: v for k, v in kwargs.items() if k not in self._injected_param_types},
+            **self._injected_args,
+        }
 
         if inspect.iscoroutinefunction(self._raw_implementation):
             result = await self._raw_implementation(**all_args)
@@ -354,11 +376,39 @@ def encode_tool_result(result: object) -> str:
     return json.dumps(to_jsonable_python(result, by_alias=True, exclude_none=True))
 
 
+def _injected_base_type(param_type: object) -> object | None:
+    """
+    Return the type to validate an injected value against, or None if not injected.
+
+    For Annotated[T, InjectedToolArg] this is T. When the marker sits inside a union,
+    the other arms are kept, so `Annotated[str, InjectedToolArg] | None` yields
+    `str | None`. Python 3.10's get_type_hints wraps a parameter defaulting to None
+    in Optional[...], which hides the marker one level down.
+    """
+    origin: object = get_origin(param_type)
+
+    if origin is Annotated:
+        args: tuple[object, ...] = get_args(param_type)
+        for arg in args[1:]:
+            if arg is InjectedToolArg or isinstance(arg, InjectedToolArg):
+                return args[0]
+            if isinstance(arg, type) and issubclass(arg, InjectedToolArg):
+                return args[0]
+        return None
+
+    if origin is Union or origin is UnionType:
+        arms = get_args(param_type)
+        for index, arm in enumerate(arms):
+            base = _injected_base_type(arm)
+            if base is not None:
+                return Union[(*arms[:index], base, *arms[index + 1 :])]  # noqa: UP007
+
+    return None
+
+
 def _is_injected_arg_type(param_type: object) -> bool:
     """
     Check if a type annotation indicates an injected argument.
-
-    Looks for Annotated[T, InjectedToolArg] in the annotation metadata.
 
     Args:
         param_type: Type annotation to check
@@ -366,21 +416,7 @@ def _is_injected_arg_type(param_type: object) -> bool:
     Returns:
         True if the parameter should be injected at runtime
     """
-    origin: object = get_origin(param_type)
-
-    if origin is Annotated:
-        metadata = get_args(param_type)[1:]
-        for arg in metadata:
-            try:
-                if isinstance(arg, type) and issubclass(arg, InjectedToolArg):
-                    return True
-            except Exception:
-                pass
-            if arg is not None and not isinstance(arg, type):
-                if isinstance(arg, InjectedToolArg):
-                    return True
-
-    return False
+    return _injected_base_type(param_type) is not None
 
 
 def _extract_injected_param_types(
@@ -400,25 +436,13 @@ def _extract_injected_param_types(
 
     injected_types: dict[str, object] = {}
 
-    for param_name, _param in sig.parameters.items():
+    for param_name in sig.parameters:
         if param_name == "self":
             continue
 
-        param_type: object = type_hints.get(param_name, str)
-
-        if _is_injected_arg_type(param_type):
-            origin = get_origin(param_type)
-            if origin is Annotated:
-                args = get_args(param_type)
-                # Extract the base type from Annotated[T, InjectedToolArg]
-                # This preserves generic types like list[str], dict[str, Any], etc.
-                base_type = args[0] if args else str
-                injected_types[param_name] = base_type
-            else:
-                if isinstance(param_type, type):
-                    injected_types[param_name] = param_type
-                else:
-                    injected_types[param_name] = type(param_type)
+        base_type = _injected_base_type(type_hints.get(param_name, str))
+        if base_type is not None:
+            injected_types[param_name] = base_type
 
     return injected_types
 

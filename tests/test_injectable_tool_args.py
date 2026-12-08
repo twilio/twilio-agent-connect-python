@@ -127,3 +127,61 @@ async def test_sync_tool_with_injection() -> None:
 
     result = await sync_tool(query="sync test")
     assert result == "Processed: sync test"
+
+
+@pytest.mark.asyncio
+async def test_model_args_cannot_override_injected_values() -> None:
+    """A model-supplied value for an injected parameter must not replace the configured one."""
+
+    @function_tool()
+    async def lookup(
+        query: str,
+        profile_id: Annotated[str, InjectedToolArg],
+    ) -> str:
+        """Look up data for the session's profile."""
+        return profile_id
+
+    lookup.configure_injection(profile_id="prof_session")
+
+    result = await lookup(query="details", profile_id="prof_other")
+
+    assert result == "prof_session"
+
+
+@pytest.mark.asyncio
+async def test_model_args_cannot_supply_unconfigured_injected_values() -> None:
+    """An injected parameter left unconfigured must not be fillable by the model."""
+
+    @function_tool()
+    async def lookup(
+        query: str,
+        profile_id: Annotated[str | None, InjectedToolArg] = None,
+    ) -> str | None:
+        """Look up data for the session's profile."""
+        return profile_id
+
+    assert "profile_id" not in lookup.params_json_schema["properties"]
+
+    result = await lookup(query="details", profile_id="prof_other")
+
+    assert result is None
+
+
+def test_injected_arg_nullable_outside_annotated_accepts_none() -> None:
+    """`Annotated[T, InjectedToolArg] | None` keeps its nullable arm for validation."""
+
+    @function_tool()
+    async def lookup(
+        query: str,
+        profile_id: Annotated[str, InjectedToolArg] | None = None,
+    ) -> str | None:
+        """Look up data for the session's profile."""
+        return profile_id
+
+    assert "profile_id" not in lookup.params_json_schema["properties"]
+
+    lookup.configure_injection(profile_id=None)
+    lookup.configure_injection(profile_id="prof_session")
+
+    with pytest.raises(TypeError):
+        lookup.configure_injection(profile_id=123)
