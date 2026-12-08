@@ -206,8 +206,16 @@ class TACInstanceCache(Generic[ContextT]):
         if verify is not None and not verify(lookup.config.auth_token):
             return None
 
+        # A request can start its own lookup in the moment between the shared
+        # lookup ending and its build starting, so join whatever that build made.
+        if self._is_current(account_sid, lookup.generation):
+            entry = self._entries.get(account_sid)
+            if entry is not None:
+                entry.last_used_at = _monotonic()
+                entry.claimed = True
+                return entry.tac
         build = self._builds.get(account_sid)
-        if build is None or build.lookup is not lookup:
+        if build is None or build.lookup.generation != lookup.generation:
             build = self._start_build(account_sid, lookup)
         # Shielded so a cancelled request doesn't cancel the build other
         # requests for the account are waiting on.

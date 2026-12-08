@@ -292,6 +292,61 @@ class TestCaching:
         assert cache.size == 1
         await cache.shutdown()
 
+    @staticmethod
+    def gated_lookups(gates: list[asyncio.Event]) -> Any:
+        """A resolver whose nth call waits on the nth gate."""
+        calls = 0
+
+        async def resolve(account_sid: str) -> dict[str, Any]:
+            nonlocal calls
+            gate = gates[calls]
+            calls += 1
+            await gate.wait()
+            return base_config()
+
+        return resolve
+
+    @staticmethod
+    async def get_after_lookup_ends(cache: TACInstanceCache[Any], gate: asyncio.Event) -> TAC:
+        """Request the TAC after the shared lookup ends but before its waiter resumes."""
+        await gate.wait()
+        await asyncio.sleep(0)
+        return await get(cache, SID_A)
+
+    @pytest.mark.asyncio
+    async def test_a_request_arriving_as_the_lookup_ends_joins_the_build(self, clock: Any) -> None:
+        gates = [asyncio.Event(), asyncio.Event()]
+        gates[1].set()
+        configured = Configured()
+        cache = create_tac_instance_cache(self.gated_lookups(gates), configured)
+        first = asyncio.ensure_future(get(cache, SID_A))
+        await asyncio.sleep(0)
+        second = asyncio.ensure_future(self.get_after_lookup_ends(cache, gates[0]))
+        await asyncio.sleep(0)
+        gates[0].set()
+        assert await first is await second
+        assert len(configured.calls) == 1
+        await cache.shutdown()
+
+    @pytest.mark.asyncio
+    async def test_a_request_arriving_as_the_lookup_ends_reuses_the_built_tac(
+        self, clock: Any
+    ) -> None:
+        gates = [asyncio.Event(), asyncio.Event()]
+        configured = Configured()
+        cache = create_tac_instance_cache(self.gated_lookups(gates), configured)
+        first = asyncio.ensure_future(get(cache, SID_A))
+        await asyncio.sleep(0)
+        second = asyncio.ensure_future(self.get_after_lookup_ends(cache, gates[0]))
+        await asyncio.sleep(0)
+        gates[0].set()
+        built = await first
+        gates[1].set()
+        assert await second is built
+        assert len(configured.calls) == 1
+        assert cache.size == 1
+        await cache.shutdown()
+
 
 # --------------------------------------------------------------------------- unknown accounts
 
