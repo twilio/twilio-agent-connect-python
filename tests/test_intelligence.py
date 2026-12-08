@@ -570,7 +570,10 @@ class TestOperatorResultProcessor:
     @pytest.mark.asyncio
     async def test_process_event_invalid_payload_omits_dict_keys(self, processor):
         payload = make_valid_event()
-        payload["operatorResults"][0]["operator"]["parameters"] = {"+15558675309": 1}
+        payload["operatorResults"][0]["operator"]["parameters"] = {
+            "+15558675309": 1,
+            "end_user_secret_key": 1,
+        }
         with patch.object(processor.logger, "error") as log_error:
             result = await processor.process_event(payload)
 
@@ -578,6 +581,8 @@ class TestOperatorResultProcessor:
         assert "operator.parameters.*: Input should be a valid string" in result.error
         assert "+15558675309" not in result.error
         assert "+15558675309" not in str(log_error.call_args)
+        assert "end_user_secret_key" not in result.error
+        assert "end_user_secret_key" not in str(log_error.call_args)
 
     @pytest.mark.asyncio
     async def test_process_event_uses_memory_store_id(self, processor, mock_memory_client):

@@ -35,6 +35,7 @@ from tac.tools.handoff import create_studio_handoff_tool
 # Not phone- or email-shaped, so the log scrubber can't hide a leak.
 SECRET = "end-user-secret-text"
 PHONE = "+15558675309"
+KEY = "end_user_secret_key"
 RESPONSE_SECRET = "response-secret-text"
 
 
@@ -311,11 +312,12 @@ class _EchoingModel(BaseModel):
 
 def test_validation_description_leaves_out_validator_messages_and_dict_keys() -> None:
     with pytest.raises(ValidationError) as excinfo:
-        _EchoingModel.model_validate({"numbers": {PHONE: SECRET}, "caller": SECRET})
+        _EchoingModel.model_validate({"numbers": {PHONE: SECRET, KEY: SECRET}, "caller": SECRET})
 
     description = describe_error(excinfo.value)
     assert SECRET not in description
     assert PHONE not in description
+    assert KEY not in description
     assert "numbers.*: Input should be a valid integer" in description
     assert "caller: value_error" in description
 
