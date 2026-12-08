@@ -2,6 +2,7 @@
 
 from tac.core.config import TACConfig
 from tac.core.instance_cache import (
+    SignatureCheck,
     TACConfigurationResult,
     TACInstanceCache,
     TACInstanceCacheWarmResult,
@@ -16,6 +17,7 @@ __all__ = [
     "TACConfigurationResult",
     "TACInstanceCache",
     "TACInstanceCacheWarmResult",
+    "SignatureCheck",
     "create_tac_instance_cache",
     "get_logger",
 ]

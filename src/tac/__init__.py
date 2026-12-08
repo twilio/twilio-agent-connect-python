@@ -12,6 +12,7 @@ from tac.core import (
     TACConfigurationResult,
     TACInstanceCache,
     TACInstanceCacheWarmResult,
+    SignatureCheck,
     create_tac_instance_cache,
     get_logger,
 )
@@ -28,6 +29,7 @@ __all__ = [
     "TACConfigurationResult",
     "TACInstanceCache",
     "TACInstanceCacheWarmResult",
+    "SignatureCheck",
     "create_tac_instance_cache",
     "PartnerConnector",
     "get_logger",

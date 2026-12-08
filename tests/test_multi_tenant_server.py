@@ -15,7 +15,7 @@ from httpx import ASGITransport, AsyncClient, Response
 from starlette.websockets import WebSocketDisconnect
 from twilio.request_validator import RequestValidator
 
-from tac import TAC, TACConfigurationResult, create_tac_instance_cache
+from tac import TAC, SignatureCheck, TACConfigurationResult, create_tac_instance_cache
 from tac.channels.sms import SMSChannel
 from tac.channels.voice import VoiceChannel
 from tac.server import TACFastAPIServer, TACServerConfig
@@ -59,7 +59,7 @@ class Tenants:
         self.errors: dict[str, Exception] = {}
         self.calls: list[str] = []
 
-    async def get_tac(self, account_sid: str) -> TAC | None:
+    async def get_tac(self, account_sid: str, verify: SignatureCheck) -> TAC | None:
         self.calls.append(account_sid)
         if account_sid in self.errors:
             raise self.errors[account_sid]
@@ -276,7 +276,7 @@ class TestInboundCallTwiml:
     async def test_returns_500_when_get_tac_returns_another_accounts_tac(self) -> None:
         tac_b = make_tac(SID_B)
 
-        async def get_tac(sid: str) -> TAC:
+        async def get_tac(sid: str, verify: SignatureCheck) -> TAC:
             return tac_b
 
         server = TACFastAPIServer(get_tac=get_tac, config=TACServerConfig())
@@ -294,7 +294,7 @@ class TestInboundCallTwiml:
     async def test_accepts_a_sync_get_tac(self) -> None:
         tac = make_tac(SID_A)
         server = TACFastAPIServer(
-            get_tac=lambda sid: tac if sid == SID_A else None, config=TACServerConfig()
+            get_tac=lambda sid, verify: tac if sid == SID_A else None, config=TACServerConfig()
         )
         response = await post_form(server, "/twiml", call_params(SID_A), TOKEN_A)
         assert response.status_code == 200
@@ -661,12 +661,13 @@ class TestWebSocket:
 
     def test_closes_with_1011_for_another_accounts_tac(self) -> None:
         tac_b = make_tac(SID_B)
-        server = TACFastAPIServer(get_tac=lambda sid: tac_b, config=TACServerConfig())
+        server = TACFastAPIServer(get_tac=lambda sid, verify: tac_b, config=TACServerConfig())
         signature = ws_signature(TOKEN_B, "ws://testserver/ws", {"accountSid": SID_A})
-        with pytest.raises(WebSocketDisconnect) as closed:
+        with _capture_tac_logs() as records, pytest.raises(WebSocketDisconnect) as closed:
             with self._connect(server, SID_A, signature):
                 pass
         assert closed.value.code == 1011
+        assert "get_tac returned another account's TAC" in [r.getMessage() for r in records]
 
     def test_closes_with_1011_for_a_tenant_with_no_voice_channel(self) -> None:
         server = make_server(Tenants(make_tac(SID_A, voice=False)))
@@ -749,6 +750,50 @@ class TestWithInstanceCache:
             assert cache.size == 2
         finally:
             await cache.shutdown()
+
+    def _voice_cache(self) -> tuple[Any, list[str]]:
+        built: list[str] = []
+
+        def configure(tac: TAC, sid: str, context: object) -> None:
+            built.append(sid)
+            tac.register_channel(VoiceChannel(tac))
+
+        cache = create_tac_instance_cache(
+            get_tac_configuration_for_account_sid=lambda sid: (
+                tenant_config(sid) if sid in TOKENS else None
+            ),
+            configure_tac_instance=configure,
+        )
+        return cache, built
+
+    @pytest.mark.asyncio
+    async def test_builds_no_tac_for_a_forged_request(self) -> None:
+        cache, built = self._voice_cache()
+        server = TACFastAPIServer(get_tac=cache.get_tac, config=TACServerConfig())
+        try:
+            with _capture_tac_logs() as records:
+                forged = await post_form(server, "/twiml", call_params(SID_A), TOKEN_B)
+            assert forged.status_code == 403
+            assert "Invalid Twilio webhook signature" in [r.getMessage() for r in records]
+            assert built == [] and cache.size == 0
+
+            signed = await post_form(server, "/twiml", call_params(SID_A), TOKEN_A)
+            assert signed.status_code == 200
+            assert built == [SID_A]
+        finally:
+            await cache.shutdown()
+
+    def test_builds_no_tac_for_a_forged_websocket(self) -> None:
+        cache, built = self._voice_cache()
+        server = TACFastAPIServer(get_tac=cache.get_tac, config=TACServerConfig())
+        signature = ws_signature(TOKEN_B, "ws://testserver/ws", {"accountSid": SID_A})
+        with pytest.raises(WebSocketDisconnect) as closed:
+            with TestClient(server.app).websocket_connect(
+                f"/ws?accountSid={SID_A}", headers={"x-twilio-signature": signature}
+            ):
+                pass
+        assert closed.value.code == 1008
+        assert built == [] and cache.size == 0
 
 
 # --------------------------------------------------------------------------- single tenant

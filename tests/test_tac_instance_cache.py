@@ -2,7 +2,7 @@
 
 import asyncio
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from typing import Any
 from unittest.mock import patch
 
@@ -105,6 +105,14 @@ def make_cache(
 
 async def get(cache: TACInstanceCache[Any], sid: str) -> TAC:
     tac = await cache.get_tac(sid)
+    assert tac is not None
+    return tac
+
+
+async def get_verified(
+    cache: TACInstanceCache[Any], sid: str, verify: Callable[[str], bool]
+) -> TAC:
+    tac = await cache.get_tac(sid, verify)
     assert tac is not None
     return tac
 
@@ -284,8 +292,185 @@ class TestCaching:
         assert cache.size == 1
         await cache.shutdown()
 
+    @pytest.mark.asyncio
+    async def test_a_request_joins_a_lookup_whose_waiters_were_cancelled(self, clock: Any) -> None:
+        cache, tenants, configured = make_cache()
+        tenants.gate = asyncio.Event()
+        cancelled = asyncio.ensure_future(cache.get_tac(SID_A))
+        await asyncio.sleep(0)
+        cancelled.cancel()
+        await asyncio.gather(cancelled, return_exceptions=True)
+        joined = asyncio.ensure_future(get(cache, SID_A))
+        await asyncio.sleep(0)
+        tenants.gate.set()
+        await joined
+        assert tenants.calls == [SID_A]
+        assert len(configured.calls) == 1
+        await cache.shutdown()
+
+    @pytest.mark.asyncio
+    async def test_drops_a_finished_lookup_whose_waiters_were_cancelled(self, clock: Any) -> None:
+        cache, tenants, configured = make_cache()
+        tenants.gate = asyncio.Event()
+        cancelled = asyncio.ensure_future(cache.get_tac(SID_A))
+        await asyncio.sleep(0)
+        cancelled.cancel()
+        await asyncio.gather(cancelled, return_exceptions=True)
+        tenants.gate.set()
+        for _ in range(5):
+            await asyncio.sleep(0)
+        assert cache._slots == {}
+        await get(cache, SID_A)
+        assert len(configured.calls) == 1
+        await cache.shutdown()
+
+    @staticmethod
+    def gated_lookups(gates: list[asyncio.Event]) -> Any:
+        """A resolver whose nth call waits on the nth gate."""
+        calls = 0
+
+        async def resolve(account_sid: str) -> dict[str, Any]:
+            nonlocal calls
+            gate = gates[calls]
+            calls += 1
+            await gate.wait()
+            return base_config()
+
+        return resolve
+
+    @staticmethod
+    async def get_after_lookup_ends(cache: TACInstanceCache[Any], gate: asyncio.Event) -> TAC:
+        """Request the TAC after the shared lookup ends but before its waiter resumes."""
+        await gate.wait()
+        await asyncio.sleep(0)
+        return await get(cache, SID_A)
+
+    @pytest.mark.asyncio
+    async def test_a_request_arriving_as_the_lookup_ends_joins_the_build(self, clock: Any) -> None:
+        gates = [asyncio.Event(), asyncio.Event()]
+        gates[1].set()
+        configured = Configured()
+        cache = create_tac_instance_cache(self.gated_lookups(gates), configured)
+        first = asyncio.ensure_future(get(cache, SID_A))
+        await asyncio.sleep(0)
+        second = asyncio.ensure_future(self.get_after_lookup_ends(cache, gates[0]))
+        await asyncio.sleep(0)
+        gates[0].set()
+        assert await first is await second
+        assert len(configured.calls) == 1
+        await cache.shutdown()
+
+    @pytest.mark.asyncio
+    async def test_a_request_arriving_as_the_lookup_ends_reuses_the_built_tac(
+        self, clock: Any
+    ) -> None:
+        gates = [asyncio.Event(), asyncio.Event()]
+        configured = Configured()
+        cache = create_tac_instance_cache(self.gated_lookups(gates), configured)
+        first = asyncio.ensure_future(get(cache, SID_A))
+        await asyncio.sleep(0)
+        second = asyncio.ensure_future(self.get_after_lookup_ends(cache, gates[0]))
+        await asyncio.sleep(0)
+        gates[0].set()
+        built = await first
+        gates[1].set()
+        assert await second is built
+        assert len(configured.calls) == 1
+        assert cache.size == 1
+        await cache.shutdown()
+
 
 # --------------------------------------------------------------------------- unknown accounts
+
+
+class TestSignatureCheck:
+    @pytest.mark.asyncio
+    async def test_checks_the_tenants_auth_token_before_building(self, clock: Any) -> None:
+        cache, _, configured = make_cache()
+        seen: list[str] = []
+
+        def verify(auth_token: str) -> bool:
+            seen.append(auth_token)
+            return True
+
+        await get_verified(cache, SID_A, verify)
+        assert seen == ["token-a"]
+        assert len(configured.calls) == 1
+        await cache.shutdown()
+
+    @pytest.mark.asyncio
+    async def test_builds_nothing_for_a_rejected_request(self, clock: Any) -> None:
+        cache, tenants, configured = make_cache()
+        assert await cache.get_tac(SID_A, lambda token: False) is None
+        assert configured.calls == [] and cache.size == 0
+        # Not remembered as unknown: a signed request still gets the TAC.
+        await get_verified(cache, SID_A, lambda token: True)
+        assert tenants.calls == [SID_A, SID_A]
+        await cache.shutdown()
+
+    @pytest.mark.asyncio
+    async def test_a_forged_request_does_not_fail_a_real_one_sharing_the_lookup(
+        self, clock: Any
+    ) -> None:
+        cache, tenants, configured = make_cache()
+        tenants.gate = asyncio.Event()
+        forged = asyncio.ensure_future(cache.get_tac(SID_A, lambda token: False))
+        real = asyncio.ensure_future(cache.get_tac(SID_A, lambda token: True))
+        await asyncio.sleep(0)
+        tenants.gate.set()
+        assert await forged is None
+        assert await real is not None
+        assert tenants.calls == [SID_A]
+        assert len(configured.calls) == 1
+        await cache.shutdown()
+
+    @pytest.mark.asyncio
+    async def test_a_failed_lookup_for_a_checked_request_does_not_back_off(
+        self, clock: Any
+    ) -> None:
+        cache, tenants, _ = make_cache()
+        tenants.fail[SID_A] = RuntimeError("throttled")
+        with pytest.raises(RuntimeError, match="throttled"):
+            await cache.get_tac(SID_A, lambda token: False)
+        del tenants.fail[SID_A]
+        await get_verified(cache, SID_A, lambda token: True)
+        await cache.shutdown()
+
+    @pytest.mark.asyncio
+    async def test_a_failed_lookup_backs_off_when_a_trusted_call_shares_it(
+        self, clock: Any
+    ) -> None:
+        cache, tenants, _ = make_cache()
+        tenants.gate = asyncio.Event()
+        tenants.fail[SID_A] = RuntimeError("down")
+        checked = asyncio.ensure_future(cache.get_tac(SID_A, lambda token: True))
+        trusted = asyncio.ensure_future(cache.get_tac(SID_A))
+        await asyncio.sleep(0)
+        tenants.gate.set()
+        for request in (checked, trusted):
+            with pytest.raises(RuntimeError, match="down"):
+                await request
+        with pytest.raises(RuntimeError, match="backing off"):
+            await cache.get_tac(SID_A, lambda token: True)
+        await cache.shutdown()
+
+    @pytest.mark.asyncio
+    async def test_checks_requests_that_arrive_during_the_build(self, clock: Any) -> None:
+        started = asyncio.Event()
+        finish = asyncio.Event()
+
+        async def configure(tac: TAC, sid: str, ctx: object) -> None:
+            started.set()
+            await finish.wait()
+
+        cache, tenants, _ = make_cache(configure=configure)
+        real = asyncio.ensure_future(cache.get_tac(SID_A, lambda token: True))
+        await started.wait()
+        assert await cache.get_tac(SID_A, lambda token: False) is None
+        finish.set()
+        assert await real is not None
+        assert tenants.calls == [SID_A]
+        await cache.shutdown()
 
 
 class TestUnknownAccounts:
@@ -664,6 +849,20 @@ class TestIdleEviction:
 
 
 class TestInvalidate:
+    @pytest.mark.asyncio
+    async def test_requests_sharing_an_invalidated_lookup_share_one_build(self, clock: Any) -> None:
+        cache, tenants, configured = make_cache()
+        tenants.gate = asyncio.Event()
+        waiters = [asyncio.ensure_future(get(cache, SID_A)) for _ in range(3)]
+        await asyncio.sleep(0)
+        cache.invalidate(SID_A)
+        tenants.gate.set()
+        first, second, third = await asyncio.gather(*waiters)
+        assert first is second is third
+        assert len(configured.calls) == 1
+        assert cache.size == 0
+        await cache.shutdown()
+
     @pytest.mark.asyncio
     async def test_next_request_builds_with_the_new_config(self, clock: Any) -> None:
         cache, tenants, _ = make_cache()
