@@ -115,6 +115,7 @@ celerybeat.pid
 # Environments
 .env
 .env.*
+getting_started/examples/features/multi_tenant/tenants.json
 *.env
 .*env
 !.env.example

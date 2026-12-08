@@ -1,0 +1,23 @@
+{
+  "ACaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa": {
+    "name": "Acme Dental",
+    "greeting": "Thanks for calling Acme Dental. How can I help?",
+    "config": {
+      "auth_token": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "api_key": "SKxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "api_secret": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "phone_number": "+15555550100",
+      "conversation_configuration_id": "conv_configuration_xxxxxxxxxxxxxxxxxxxxxxxxxx"
+    }
+  },
+  "ACbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb": {
+    "name": "Bayside Plumbing",
+    "greeting": "Bayside Plumbing, what can we fix for you today?",
+    "config": {
+      "auth_token": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "api_key": "SKxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "api_secret": "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+      "phone_number": "+15555550101"
+    }
+  }
+}

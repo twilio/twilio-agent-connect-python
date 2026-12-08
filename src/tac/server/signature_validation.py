@@ -58,8 +58,25 @@ def validate_twilio_webhook(
             return False
         params = body
 
-    validator = RequestValidator(auth_token)
-    result: bool = validator.validate(url, params, signature)
+    return signature_matches(RequestValidator(auth_token), url, params, signature)
+
+
+def signature_matches(
+    validator: RequestValidator,
+    url: str,
+    params: str | Mapping[str, str],
+    signature: str,
+) -> bool:
+    """Whether ``signature`` is valid for ``url`` and ``params``.
+
+    The URL's host comes from request headers, and RequestValidator raises
+    ValueError on one it can't parse (an out-of-range port, say); that is a
+    bad signature, not a server error.
+    """
+    try:
+        result: bool = validator.validate(url, params, signature)
+    except ValueError:
+        return False
     return result
 
 
@@ -121,8 +138,7 @@ def build_websocket_signature_dependency(
             raise WebSocketDisconnect(code=1008)
 
         url, params = _build_websocket_url_and_params(websocket)
-        validator = RequestValidator(auth_token)
-        if not validator.validate(url, params, signature):
+        if not signature_matches(RequestValidator(auth_token), url, params, signature):
             logger.warning(
                 "WebSocket signature validation failed. URL used: %s",
                 url,

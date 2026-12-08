@@ -1,0 +1,794 @@
+"""Tests for ``TACFastAPIServer`` in multi-tenant mode (``get_tac=...``)."""
+
+import asyncio
+import json
+import logging
+from collections.abc import Awaitable, Callable
+from hashlib import sha256
+from typing import Any
+from unittest.mock import AsyncMock, patch
+from urllib.parse import urlencode
+
+import pytest
+from fastapi.testclient import TestClient
+from httpx import ASGITransport, AsyncClient, Response
+from starlette.websockets import WebSocketDisconnect
+from twilio.request_validator import RequestValidator
+
+from tac import TAC, TACConfigurationResult, create_tac_instance_cache
+from tac.channels.sms import SMSChannel
+from tac.channels.voice import VoiceChannel
+from tac.server import TACFastAPIServer, TACServerConfig
+
+SID_A = "AC" + "a" * 32
+SID_B = "AC" + "b" * 32
+SID_UNKNOWN = "AC" + "f" * 32
+TOKEN_A = "token-a"
+TOKEN_B = "token-b"
+TOKENS = {SID_A: TOKEN_A, SID_B: TOKEN_B}
+BASE = "http://test"
+
+
+def tenant_config(sid: str, **overrides: object) -> dict[str, Any]:
+    config: dict[str, Any] = {
+        "account_sid": sid,
+        "auth_token": TOKENS.get(sid, "token-x"),
+        "api_key": "SKkey",
+        "api_secret": "secret",
+        "phone_number": "+15555550100",
+        "voice_public_domain": "agents.example.com",
+    }
+    config.update(overrides)
+    return config
+
+
+def make_tac(sid: str, *, voice: bool = True, sms: bool = False, **overrides: object) -> TAC:
+    if sms:
+        overrides.setdefault("conversation_configuration_id", "conv_configuration_test")
+    tac = TAC(tenant_config(sid, **overrides))
+    if voice:
+        tac.register_channel(VoiceChannel(tac))
+    if sms:
+        tac.register_channel(SMSChannel(tac))
+    return tac
+
+
+class Tenants:
+    def __init__(self, *tacs: TAC) -> None:
+        self.tacs = {tac.config.account_sid: tac for tac in tacs}
+        self.errors: dict[str, Exception] = {}
+        self.calls: list[str] = []
+
+    async def get_tac(self, account_sid: str) -> TAC | None:
+        self.calls.append(account_sid)
+        if account_sid in self.errors:
+            raise self.errors[account_sid]
+        return self.tacs.get(account_sid)
+
+
+def make_server(tenants: Tenants, **kwargs: Any) -> TACFastAPIServer:
+    kwargs.setdefault("config", TACServerConfig())
+    return TACFastAPIServer(get_tac=tenants.get_tac, **kwargs)
+
+
+def form_signature(token: str, url: str, params: dict[str, str]) -> str:
+    return RequestValidator(token).compute_signature(url, params)
+
+
+async def post_form(
+    server: TACFastAPIServer,
+    path: str,
+    params: dict[str, str],
+    token: str | None,
+    *,
+    signature: str | None = None,
+) -> Response:
+    url = f"{BASE}{path}"
+    headers = {"content-type": "application/x-www-form-urlencoded"}
+    if signature is None and token is not None:
+        signature = form_signature(token, url, params)
+    if signature is not None:
+        headers["X-Twilio-Signature"] = signature
+    async with AsyncClient(transport=ASGITransport(app=server.app), base_url=BASE) as client:
+        return await client.post(path, content=urlencode(params), headers=headers)
+
+
+async def post_json(
+    server: TACFastAPIServer, path: str, payload: dict[str, Any], token: str
+) -> Response:
+    raw = json.dumps(payload).encode()
+    sep = "&" if "?" in path else "?"
+    signed_path = f"{path}{sep}bodySHA256={sha256(raw).hexdigest()}"
+    signature = RequestValidator(token).compute_signature(f"{BASE}{signed_path}", {})
+    async with AsyncClient(transport=ASGITransport(app=server.app), base_url=BASE) as client:
+        return await client.post(
+            signed_path,
+            content=raw,
+            headers={"content-type": "application/json", "X-Twilio-Signature": signature},
+        )
+
+
+def call_params(sid: str, **extra: str) -> dict[str, str]:
+    return {
+        "AccountSid": sid,
+        "CallSid": "CA" + "1" * 32,
+        "From": "+15555550199",
+        "To": "+15555550100",
+        **extra,
+    }
+
+
+def co_webhook(sid: str) -> dict[str, Any]:
+    return {
+        "eventType": "COMMUNICATION_CREATED",
+        "data": {"accountId": sid, "conversationId": "conv_test"},
+    }
+
+
+# --------------------------------------------------------------------------- construction
+
+
+class TestConstruction:
+    def test_takes_get_tac_in_place_of_a_tac(self) -> None:
+        server = make_server(Tenants())
+        assert server.tac is None
+
+    def test_requires_exactly_one_of_tac_and_get_tac(self) -> None:
+        tenants = Tenants()
+        with pytest.raises(ValueError, match="exactly one"):
+            TACFastAPIServer(config=TACServerConfig())
+        with pytest.raises(ValueError, match="exactly one"):
+            TACFastAPIServer(tac=make_tac(SID_A), get_tac=tenants.get_tac, config=TACServerConfig())
+
+    def test_rejects_channels_which_come_from_each_tenant_tac(self) -> None:
+        tac = make_tac(SID_A, voice=False)
+        with pytest.raises(ValueError, match="register_channel"):
+            make_server(Tenants(), voice_channel=VoiceChannel(tac))
+        with pytest.raises(ValueError, match="register_channel"):
+            make_server(Tenants(), messaging_channels=[])
+
+    def test_rejects_a_get_tac_that_is_not_callable(self) -> None:
+        with pytest.raises(TypeError, match="get_tac"):
+            TACFastAPIServer(get_tac="nope", config=TACServerConfig())  # type: ignore[arg-type]
+
+    def test_rejects_voice_path_options_in_single_tenant_mode(self) -> None:
+        with pytest.raises(ValueError, match="TACConfig"):
+            TACFastAPIServer(
+                tac=make_tac(SID_A), config=TACServerConfig(), voice_websocket_path="/v"
+            )
+
+    def test_checks_call_event_paths_against_its_own_voice_paths(self) -> None:
+        with pytest.raises(ValueError, match="collides with voice_action_path"):
+            make_server(
+                Tenants(),
+                voice_action_path="/hooks/status",
+                voice_call_event_path="/hooks",
+            )
+
+    @pytest.mark.parametrize(
+        "option", ["voice_websocket_path", "voice_action_path", "voice_call_event_path"]
+    )
+    def test_rejects_a_voice_path_without_a_leading_slash(self, option: str) -> None:
+        with pytest.raises(ValueError, match="must start with '/'"):
+            make_server(Tenants(), **{option: "no-slash"})
+
+
+# --------------------------------------------------------------------------- TwiML
+
+
+class TestInboundCallTwiml:
+    @pytest.mark.asyncio
+    async def test_serves_the_tenant_twiml_when_signed_with_its_token(self) -> None:
+        server = make_server(Tenants(make_tac(SID_A), make_tac(SID_B)))
+        response = await post_form(server, "/twiml", call_params(SID_B), TOKEN_B)
+        assert response.status_code == 200
+        assert f"wss://agents.example.com/ws?accountSid={SID_B}" in response.text
+
+    @pytest.mark.asyncio
+    async def test_rejects_tenant_a_signed_with_tenant_b_token(self) -> None:
+        server = make_server(Tenants(make_tac(SID_A), make_tac(SID_B)))
+        response = await post_form(server, "/twiml", call_params(SID_A), TOKEN_B)
+        assert response.status_code == 403
+
+    @pytest.mark.asyncio
+    async def test_rejects_an_unsigned_request(self) -> None:
+        server = make_server(Tenants(make_tac(SID_A)))
+        response = await post_form(server, "/twiml", call_params(SID_A), None)
+        assert response.status_code == 403
+
+    @pytest.mark.asyncio
+    async def test_rejects_a_host_header_that_is_not_a_valid_url_host(self) -> None:
+        server = make_server(Tenants(make_tac(SID_A)))
+        params = call_params(SID_A)
+        headers = {
+            "content-type": "application/x-www-form-urlencoded",
+            "X-Twilio-Signature": form_signature(TOKEN_A, f"{BASE}/twiml", params),
+            "X-Forwarded-Host": "example.com:99999",
+        }
+        async with AsyncClient(transport=ASGITransport(app=server.app), base_url=BASE) as client:
+            response = await client.post("/twiml", content=urlencode(params), headers=headers)
+        assert response.status_code == 403
+
+    @pytest.mark.asyncio
+    async def test_answers_an_unknown_account_exactly_like_a_bad_signature(self) -> None:
+        server = make_server(Tenants(make_tac(SID_A)))
+        unknown = await post_form(server, "/twiml", call_params(SID_UNKNOWN), TOKEN_A)
+        forged = await post_form(server, "/twiml", call_params(SID_A), TOKEN_B)
+        assert unknown.status_code == forged.status_code == 403
+        assert unknown.json() == forged.json()
+
+    @pytest.mark.asyncio
+    async def test_logs_an_unknown_account_and_a_bad_signature_differently(self) -> None:
+        server = make_server(Tenants(make_tac(SID_A)))
+        with _capture_tac_logs() as records:
+            await post_form(server, "/twiml", call_params(SID_UNKNOWN), TOKEN_A)
+            await post_form(server, "/twiml", call_params(SID_A), TOKEN_B)
+        messages = [r.getMessage() for r in records]
+        assert "Unknown account" in messages
+        assert "Invalid Twilio webhook signature" in messages
+        bad_signature = next(
+            r for r in records if r.getMessage() == "Invalid Twilio webhook signature"
+        )
+        assert bad_signature.account_sid == SID_A
+
+    @pytest.mark.asyncio
+    async def test_returns_400_when_the_account_sid_is_missing(self) -> None:
+        tenants = Tenants(make_tac(SID_A))
+        server = make_server(tenants)
+        params = call_params(SID_A)
+        del params["AccountSid"]
+        response = await post_form(server, "/twiml", params, TOKEN_A)
+        assert response.status_code == 400
+        assert tenants.calls == []
+
+    @pytest.mark.asyncio
+    async def test_returns_400_for_a_malformed_account_sid(self) -> None:
+        tenants = Tenants(make_tac(SID_A))
+        server = make_server(tenants)
+        response = await post_form(server, "/twiml", call_params("ACnot-a-sid"), TOKEN_A)
+        assert response.status_code == 400
+        assert tenants.calls == []
+
+    @pytest.mark.asyncio
+    async def test_returns_503_when_get_tac_raises(self) -> None:
+        tenants = Tenants(make_tac(SID_A))
+        tenants.errors[SID_A] = RuntimeError("db down")
+        server = make_server(tenants)
+        with _capture_tac_logs() as records:
+            response = await post_form(server, "/twiml", call_params(SID_A), TOKEN_A)
+        assert response.status_code == 503
+        failed = [r for r in records if r.getMessage() == "get_tac failed"]
+        assert failed and failed[0].account_sid == SID_A  # type: ignore[attr-defined]
+
+    @pytest.mark.asyncio
+    async def test_returns_500_when_the_tenant_has_no_voice_channel(self) -> None:
+        server = make_server(Tenants(make_tac(SID_A, voice=False)))
+        response = await post_form(server, "/twiml", call_params(SID_A), TOKEN_A)
+        assert response.status_code == 500
+
+    @pytest.mark.asyncio
+    async def test_returns_500_when_the_tenant_voice_paths_differ(self) -> None:
+        server = make_server(Tenants(make_tac(SID_A, voice_websocket_path="/other")))
+        response = await post_form(server, "/twiml", call_params(SID_A), TOKEN_A)
+        assert response.status_code == 500
+
+    @pytest.mark.asyncio
+    async def test_returns_500_when_get_tac_returns_another_accounts_tac(self) -> None:
+        tac_b = make_tac(SID_B)
+
+        async def get_tac(sid: str) -> TAC:
+            return tac_b
+
+        server = TACFastAPIServer(get_tac=get_tac, config=TACServerConfig())
+        response = await post_form(server, "/twiml", call_params(SID_A), TOKEN_B)
+        assert response.status_code == 500
+
+    @pytest.mark.asyncio
+    async def test_tags_callback_urls_of_a_tac_built_without_the_cache(self) -> None:
+        server = make_server(Tenants(make_tac(SID_A)))
+        response = await post_form(server, "/twiml", call_params(SID_A), TOKEN_A)
+        assert response.status_code == 200
+        assert f'url="wss://agents.example.com/ws?accountSid={SID_A}"' in response.text
+
+    @pytest.mark.asyncio
+    async def test_accepts_a_sync_get_tac(self) -> None:
+        tac = make_tac(SID_A)
+        server = TACFastAPIServer(
+            get_tac=lambda sid: tac if sid == SID_A else None, config=TACServerConfig()
+        )
+        response = await post_form(server, "/twiml", call_params(SID_A), TOKEN_A)
+        assert response.status_code == 200
+
+
+# --------------------------------------------------------------------------- callbacks
+
+
+class TestCallbacksOnMintedUrls:
+    @pytest.mark.asyncio
+    async def test_routes_a_call_status_event_by_the_query_param(self) -> None:
+        tac = make_tac(SID_A)
+        voice = tac.get_channel("VOICE")
+        assert isinstance(voice, VoiceChannel)
+        handler = AsyncMock()
+        voice.on_call_status(handler)
+        server = make_server(Tenants(tac))
+        params = {"CallSid": "CA" + "1" * 32, "CallStatus": "completed"}
+        response = await post_form(
+            server, f"/twilio/call-events/status?accountSid={SID_A}", params, TOKEN_A
+        )
+        assert response.status_code == 200
+        handler.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_falls_back_to_account_sid_in_the_body(self) -> None:
+        tac = make_tac(SID_A)
+        server = make_server(Tenants(tac))
+        with patch.object(
+            VoiceChannel, "handle_call_status_event", new_callable=AsyncMock
+        ) as handled:
+            response = await post_form(
+                server, "/twilio/call-events/status", call_params(SID_A), TOKEN_A
+            )
+        assert response.status_code == 200
+        handled.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_rejects_a_query_and_body_naming_different_accounts(self) -> None:
+        tenants = Tenants(make_tac(SID_A), make_tac(SID_B))
+        server = make_server(tenants)
+        response = await post_form(
+            server, f"/twiml?accountSid={SID_B}", call_params(SID_A), TOKEN_B
+        )
+        assert response.status_code == 403
+        assert tenants.calls == []
+
+    @pytest.mark.asyncio
+    async def test_serves_the_conversation_relay_action_callback(self) -> None:
+        server = make_server(Tenants(make_tac(SID_A)))
+        with patch.object(
+            VoiceChannel, "handle_twilio_provider_callback", new_callable=AsyncMock
+        ) as handled:
+            response = await post_form(
+                server,
+                f"/conversation-relay-callback?accountSid={SID_A}",
+                {"CallSid": "CA" + "1" * 32, "CallStatus": "completed"},
+                TOKEN_A,
+            )
+        assert response.status_code == 200
+        handled.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_serves_call_events_on_custom_voice_paths(self) -> None:
+        tac = make_tac(SID_A, voice_call_event_path="/hooks", voice_action_path="/hooks-action")
+        server = make_server(
+            Tenants(tac), voice_call_event_path="/hooks", voice_action_path="/hooks-action"
+        )
+        with patch.object(VoiceChannel, "handle_amd_event", new_callable=AsyncMock) as handled:
+            response = await post_form(
+                server, f"/hooks/amd?accountSid={SID_A}", {"CallSid": "CA1"}, TOKEN_A
+            )
+        assert response.status_code == 200
+        handled.assert_awaited_once()
+
+    @pytest.mark.asyncio
+    async def test_returns_500_for_a_callback_to_a_tenant_with_no_voice_channel(self) -> None:
+        server = make_server(Tenants(make_tac(SID_A, voice=False)))
+        response = await post_form(
+            server, f"/twilio/call-events/status?accountSid={SID_A}", {"CallSid": "CA1"}, TOKEN_A
+        )
+        assert response.status_code == 500
+        assert response.json() == {"error": "Voice channel not available"}
+
+    @pytest.mark.asyncio
+    async def test_returns_400_and_releases_the_tenant_when_a_callback_raises(self) -> None:
+        tac = make_tac(SID_A)
+        server = make_server(Tenants(tac))
+        with patch.object(
+            VoiceChannel, "handle_recording_event", AsyncMock(side_effect=RuntimeError("x"))
+        ):
+            response = await post_form(
+                server,
+                f"/twilio/call-events/recording?accountSid={SID_A}",
+                {"CallSid": "CA1"},
+                TOKEN_A,
+            )
+        assert response.status_code == 400
+        assert tac.is_idle()
+
+
+# --------------------------------------------------------------------------- CO webhook
+
+
+class TestConversationWebhook:
+    @pytest.mark.asyncio
+    async def test_fans_out_only_to_the_named_tenants_channels(self) -> None:
+        tac_a = make_tac(SID_A, sms=True)
+        tac_b = make_tac(SID_B, sms=True)
+        server = make_server(Tenants(tac_a, tac_b))
+        seen: list[str] = []
+
+        async def record(self: Any, data: dict[str, Any], token: str | None = None) -> None:
+            seen.append(f"{self.tac.config.account_sid[-1]}:{self.get_channel_name()}")
+
+        with (
+            patch.object(SMSChannel, "process_webhook", record),
+            patch.object(VoiceChannel, "process_webhook", record),
+        ):
+            response = await post_json(server, "/webhook", co_webhook(SID_B), TOKEN_B)
+            await asyncio.sleep(0.01)
+        assert response.status_code == 200
+        assert sorted(seen) == ["b:SMS", "b:VOICE"]
+
+    @pytest.mark.asyncio
+    async def test_rejects_a_json_webhook_signed_with_another_tenants_token(self) -> None:
+        server = make_server(Tenants(make_tac(SID_A, sms=True), make_tac(SID_B, sms=True)))
+        response = await post_json(server, "/webhook", co_webhook(SID_A), TOKEN_B)
+        assert response.status_code == 403
+
+    @pytest.mark.asyncio
+    async def test_returns_400_when_the_json_body_names_no_account(self) -> None:
+        server = make_server(Tenants(make_tac(SID_A, sms=True)))
+        response = await post_json(server, "/webhook", {"data": {}}, TOKEN_A)
+        assert response.status_code == 400
+
+    @pytest.mark.asyncio
+    async def test_returns_400_for_a_body_that_is_not_json(self) -> None:
+        server = make_server(Tenants(make_tac(SID_A, sms=True)))
+        async with AsyncClient(transport=ASGITransport(app=server.app), base_url=BASE) as c:
+            response = await c.post(
+                "/webhook", content=b"not json", headers={"content-type": "application/json"}
+            )
+        assert response.status_code == 400
+
+    @pytest.mark.asyncio
+    async def test_returns_200_for_a_tenant_with_no_channels(self) -> None:
+        server = make_server(Tenants(make_tac(SID_A, voice=False)))
+        response = await post_json(server, "/webhook", co_webhook(SID_A), TOKEN_A)
+        assert response.status_code == 200
+
+    @pytest.mark.asyncio
+    async def test_keeps_the_tenant_busy_until_fanned_out_processing_finishes(self) -> None:
+        tac = make_tac(SID_A, voice=False, sms=True)
+        server = make_server(Tenants(tac))
+        gate = asyncio.Event()
+        seen_context: list[dict[str, object]] = []
+
+        async def slow(self: Any, data: dict[str, Any], token: str | None = None) -> None:
+            from tac.core.logging import _log_context
+
+            seen_context.append(_log_context.get())
+            await gate.wait()
+
+        with patch.object(SMSChannel, "process_webhook", slow):
+            response = await post_json(server, "/webhook", co_webhook(SID_A), TOKEN_A)
+            await asyncio.sleep(0.01)
+            assert response.status_code == 200
+            assert not tac.is_idle()
+            gate.set()
+            await asyncio.sleep(0.01)
+        assert tac.is_idle()
+        assert seen_context == [{"account_sid": SID_A}]
+
+    @pytest.mark.asyncio
+    async def test_logs_a_failing_channel_by_error_type_and_releases_the_tenant(self) -> None:
+        tac = make_tac(SID_A, voice=False, sms=True)
+        server = make_server(Tenants(tac))
+
+        async def fail(self: Any, data: dict[str, Any], token: str | None = None) -> None:
+            raise RuntimeError("secret detail")
+
+        with _capture_tac_logs() as records, patch.object(SMSChannel, "process_webhook", fail):
+            response = await post_json(server, "/webhook", co_webhook(SID_A), TOKEN_A)
+            await asyncio.sleep(0.01)
+        assert response.status_code == 200
+        assert tac.is_idle()
+        failed = [r for r in records if r.getMessage() == "Error processing webhook in channel"]
+        assert failed and failed[0].error_type == "RuntimeError"  # type: ignore[attr-defined]
+        assert all("secret detail" not in str(r.__dict__) for r in records)
+
+
+# --------------------------------------------------------------------------- CI webhook
+
+
+class TestConversationIntelligenceWebhook:
+    @pytest.mark.asyncio
+    async def test_routes_by_the_top_level_account_id(self) -> None:
+        tac = make_tac(SID_A, voice=False)
+        server = make_server(Tenants(tac), config=TACServerConfig(cintel_webhook_path="/ci"))
+        result = AsyncMock(return_value=_SkipResult())
+        with patch.object(TAC, "process_cintel_event", result):
+            response = await post_json(server, "/ci", {"accountId": SID_A}, TOKEN_A)
+        assert response.status_code == 200
+        assert result.await_args is not None
+
+    @pytest.mark.asyncio
+    async def test_is_not_served_without_a_cintel_path(self) -> None:
+        server = make_server(Tenants(make_tac(SID_A)))
+        response = await post_json(server, "/ci", {"accountId": SID_A}, TOKEN_A)
+        assert response.status_code in (404, 405)
+
+
+class _SkipResult:
+    def model_dump(self) -> dict[str, Any]:
+        return {"success": True, "skipped": True}
+
+
+# --------------------------------------------------------------------------- activity
+
+
+class TestActivityTracking:
+    @pytest.mark.asyncio
+    async def test_keeps_the_tenant_busy_while_its_request_is_handled(self) -> None:
+        tac = make_tac(SID_A)
+        server = make_server(Tenants(tac))
+        busy: list[bool] = []
+
+        async def handle(self: Any, twiml_request: Any) -> str:
+            busy.append(not tac.is_idle())
+            return "<Response/>"
+
+        with patch.object(VoiceChannel, "handle_incoming_call", handle):
+            await post_form(server, "/twiml", call_params(SID_A), TOKEN_A)
+        assert busy == [True]
+        assert tac.is_idle()
+
+    @pytest.mark.asyncio
+    async def test_releases_the_tenant_when_the_handler_raises(self) -> None:
+        tac = make_tac(SID_A)
+        server = make_server(Tenants(tac))
+        with patch.object(
+            VoiceChannel, "handle_incoming_call", AsyncMock(side_effect=RuntimeError("x"))
+        ):
+            with pytest.raises(RuntimeError):
+                await post_form(server, "/twiml", call_params(SID_A), TOKEN_A)
+        assert tac.is_idle()
+
+    @pytest.mark.asyncio
+    async def test_never_marks_the_tenant_busy_when_the_signature_fails(self) -> None:
+        tac = make_tac(SID_A)
+        server = make_server(Tenants(tac))
+        await post_form(server, "/twiml", call_params(SID_A), TOKEN_B)
+        assert tac.is_idle()
+
+    @pytest.mark.asyncio
+    async def test_tags_request_logs_with_the_account_sid(self) -> None:
+        tac = make_tac(SID_A)
+        server = make_server(Tenants(tac))
+        seen: list[dict[str, object]] = []
+
+        async def handle(self: Any, twiml_request: Any) -> str:
+            from tac.core.logging import _log_context
+
+            seen.append(_log_context.get())
+            return "<Response/>"
+
+        with patch.object(VoiceChannel, "handle_incoming_call", handle):
+            await post_form(server, "/twiml", call_params(SID_A), TOKEN_A)
+        assert seen == [{"account_sid": SID_A}]
+
+
+# --------------------------------------------------------------------------- WebSocket
+
+
+def ws_signature(token: str, url: str, params: dict[str, str]) -> str:
+    return RequestValidator(token).compute_signature(url, params)
+
+
+class TestWebSocket:
+    def _connect(self, server: TACFastAPIServer, sid: str | None, signature: str | None) -> Any:
+        path = "/ws" if sid is None else f"/ws?accountSid={sid}"
+        headers = {} if signature is None else {"x-twilio-signature": signature}
+        return TestClient(server.app).websocket_connect(path, headers=headers)
+
+    def _patched_handler(
+        self, seen: list[tuple[TAC, bool, dict[str, object]]]
+    ) -> Callable[..., Awaitable[None]]:
+        async def handle(self: VoiceChannel, websocket: Any) -> None:
+            from tac.core.logging import _log_context
+
+            await websocket.accept()
+            seen.append((self.tac, not self.tac.is_idle(), _log_context.get()))
+            await websocket.close()
+
+        return handle
+
+    def test_hands_the_connection_to_the_tenants_voice_channel(self) -> None:
+        tac_a, tac_b = make_tac(SID_A), make_tac(SID_B)
+        server = make_server(Tenants(tac_a, tac_b))
+        seen: list[tuple[TAC, bool, dict[str, object]]] = []
+        signature = ws_signature(TOKEN_B, "ws://testserver/ws", {"accountSid": SID_B})
+        with patch.object(VoiceChannel, "handle_websocket", self._patched_handler(seen)):
+            with self._connect(server, SID_B, signature) as ws, pytest.raises(WebSocketDisconnect):
+                ws.receive_text()
+        assert seen == [(tac_b, True, {"account_sid": SID_B})]
+        assert tac_b.is_idle()
+
+    def test_accepts_a_signature_over_the_full_url_with_query(self) -> None:
+        tac = make_tac(SID_A)
+        server = make_server(Tenants(tac))
+        seen: list[tuple[TAC, bool, dict[str, object]]] = []
+        signature = ws_signature(TOKEN_A, f"ws://testserver/ws?accountSid={SID_A}", {})
+        with patch.object(VoiceChannel, "handle_websocket", self._patched_handler(seen)):
+            with self._connect(server, SID_A, signature) as ws, pytest.raises(WebSocketDisconnect):
+                ws.receive_text()
+        assert len(seen) == 1
+
+    @pytest.mark.parametrize(
+        ("sid", "token", "code"),
+        [
+            (None, TOKEN_A, 1008),  # no accountSid
+            ("ACnot-a-sid", TOKEN_A, 1008),  # malformed
+            (SID_UNKNOWN, TOKEN_A, 1008),  # unknown account
+            (SID_A, TOKEN_B, 1008),  # wrong token
+        ],
+    )
+    def test_rejects_the_upgrade(self, sid: str | None, token: str, code: int) -> None:
+        server = make_server(Tenants(make_tac(SID_A)))
+        params = {} if sid is None else {"accountSid": sid}
+        signature = ws_signature(token, "ws://testserver/ws", params)
+        with pytest.raises(WebSocketDisconnect) as closed:
+            with self._connect(server, sid, signature):
+                pass
+        assert closed.value.code == code
+
+    def test_rejects_a_missing_signature(self) -> None:
+        server = make_server(Tenants(make_tac(SID_A)))
+        with pytest.raises(WebSocketDisconnect) as closed:
+            with self._connect(server, SID_A, None):
+                pass
+        assert closed.value.code == 1008
+
+    def test_rejects_a_host_header_that_is_not_a_valid_url_host(self) -> None:
+        server = make_server(Tenants(make_tac(SID_A)))
+        signature = ws_signature(TOKEN_A, "ws://testserver/ws", {"accountSid": SID_A})
+        headers = {"x-twilio-signature": signature, "x-forwarded-host": "example.com:99999"}
+        with pytest.raises(WebSocketDisconnect) as closed:
+            with TestClient(server.app).websocket_connect(
+                f"/ws?accountSid={SID_A}", headers=headers
+            ):
+                pass
+        assert closed.value.code == 1008
+
+    def test_closes_with_1011_when_get_tac_raises(self) -> None:
+        tenants = Tenants(make_tac(SID_A))
+        tenants.errors[SID_A] = RuntimeError("down")
+        server = make_server(tenants)
+        signature = ws_signature(TOKEN_A, "ws://testserver/ws", {"accountSid": SID_A})
+        with pytest.raises(WebSocketDisconnect) as closed:
+            with self._connect(server, SID_A, signature):
+                pass
+        assert closed.value.code == 1011
+
+    def test_closes_with_1011_for_another_accounts_tac(self) -> None:
+        tac_b = make_tac(SID_B)
+        server = TACFastAPIServer(get_tac=lambda sid: tac_b, config=TACServerConfig())
+        signature = ws_signature(TOKEN_B, "ws://testserver/ws", {"accountSid": SID_A})
+        with pytest.raises(WebSocketDisconnect) as closed:
+            with self._connect(server, SID_A, signature):
+                pass
+        assert closed.value.code == 1011
+
+    def test_closes_with_1011_for_a_tenant_with_no_voice_channel(self) -> None:
+        server = make_server(Tenants(make_tac(SID_A, voice=False)))
+        signature = ws_signature(TOKEN_A, "ws://testserver/ws", {"accountSid": SID_A})
+        with pytest.raises(WebSocketDisconnect) as closed:
+            with self._connect(server, SID_A, signature):
+                pass
+        assert closed.value.code == 1011
+
+    def test_closes_with_1011_when_the_tenant_voice_paths_differ(self) -> None:
+        server = make_server(Tenants(make_tac(SID_A, voice_action_path="/other")))
+        signature = ws_signature(TOKEN_A, "ws://testserver/ws", {"accountSid": SID_A})
+        with pytest.raises(WebSocketDisconnect) as closed:
+            with self._connect(server, SID_A, signature):
+                pass
+        assert closed.value.code == 1011
+
+    def test_keeps_the_tenant_busy_until_the_socket_closes(self) -> None:
+        tac = make_tac(SID_A)
+        server = make_server(Tenants(tac))
+        busy_during: list[bool] = []
+
+        async def handle(self: VoiceChannel, websocket: Any) -> None:
+            await websocket.accept()
+            busy_during.append(not tac.is_idle())
+            await websocket.receive_json()
+
+        signature = ws_signature(TOKEN_A, "ws://testserver/ws", {"accountSid": SID_A})
+        with patch.object(VoiceChannel, "handle_websocket", handle):
+            with self._connect(server, SID_A, signature) as ws:
+                ws.send_json({"type": "setup"})
+        assert busy_during == [True]
+        assert tac.is_idle()
+
+
+# --------------------------------------------------------------------------- end to end
+
+
+class TestWithInstanceCache:
+    @pytest.mark.asyncio
+    async def test_serves_two_tenants_end_to_end_from_one_server(self) -> None:
+        greetings = {SID_A: "Hello from A", SID_B: "Hello from B"}
+
+        async def lookup(sid: str) -> TACConfigurationResult[str] | None:
+            if sid not in greetings:
+                return None
+            config = tenant_config(sid)
+            del config["account_sid"]
+            return TACConfigurationResult(config=config, context=greetings[sid])
+
+        def configure(tac: TAC, sid: str, greeting: str) -> None:
+            from tac.channels.voice.conversation_relay.config import (
+                ConversationRelayProviderConfig,
+            )
+            from tac.models.voice import VoiceTwiMLOptionsConversationRelay
+
+            tac.register_channel(
+                VoiceChannel(
+                    tac,
+                    config=ConversationRelayProviderConfig(
+                        default_twiml_options=VoiceTwiMLOptionsConversationRelay(
+                            welcome_greeting=greeting
+                        )
+                    ),
+                )
+            )
+
+        cache = create_tac_instance_cache(
+            get_tac_configuration_for_account_sid=lookup, configure_tac_instance=configure
+        )
+        server = TACFastAPIServer(get_tac=cache.get_tac, config=TACServerConfig())
+        try:
+            a = await post_form(server, "/twiml", call_params(SID_A), TOKEN_A)
+            b = await post_form(server, "/twiml", call_params(SID_B), TOKEN_B)
+            unknown = await post_form(server, "/twiml", call_params(SID_UNKNOWN), TOKEN_A)
+            assert a.status_code == b.status_code == 200
+            assert "Hello from A" in a.text and f"accountSid={SID_A}" in a.text
+            assert "Hello from B" in b.text and f"accountSid={SID_B}" in b.text
+            assert unknown.status_code == 403
+            assert cache.size == 2
+        finally:
+            await cache.shutdown()
+
+
+# --------------------------------------------------------------------------- single tenant
+
+
+class TestSingleTenantUnchanged:
+    @pytest.mark.asyncio
+    async def test_still_takes_a_tac_and_needs_no_account_sid(self) -> None:
+        tac = TAC(tenant_config(SID_A))
+        server = TACFastAPIServer(
+            tac=tac, voice_channel=VoiceChannel(tac), config=TACServerConfig()
+        )
+        params = call_params(SID_A)
+        del params["AccountSid"]
+        response = await post_form(server, "/twiml", params, TOKEN_A)
+        assert response.status_code == 200
+        assert 'url="wss://agents.example.com/ws"' in response.text
+
+
+class _capture_tac_logs:  # noqa: N801 - used as a context manager
+    def __enter__(self) -> list[logging.LogRecord]:
+        self.records: list[logging.LogRecord] = []
+        self.handler = logging.Handler()
+        self.handler.emit = self.records.append  # type: ignore[method-assign]
+        logging.getLogger("tac").addHandler(self.handler)
+        return self.records
+
+    def __exit__(self, *exc: object) -> None:
+        logging.getLogger("tac").removeHandler(self.handler)
+
+
+def test_exports_the_multi_tenant_surface() -> None:
+    import tac
+    import tac.server
+
+    for name in (
+        "TACConfigurationResult",
+        "TACInstanceCache",
+        "TACInstanceCacheWarmResult",
+        "create_tac_instance_cache",
+    ):
+        assert name in tac.__all__
+    assert "GetTAC" in tac.server.__all__
