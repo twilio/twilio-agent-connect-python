@@ -35,7 +35,7 @@ Issues = "https://github.com/twilio/twilio-agent-connect-python/issues"
 server = [
     "fastapi>=0.115.0,<1",
     "uvicorn[standard]>=0.32.0,<1",
-    "python-multipart>=0.0.20,<1",
+    "python-multipart>=0.0.31,<1",
 ]
 openai-realtime = [
     "websockets>=14,<17",
