@@ -57,8 +57,8 @@ def _summaries_from_json(result: dict[str, Any]) -> list[str]:
     Supported shapes:
 
     - `{"summaries": [...]}`: one summary per item, where an item is a string or
-      `{"summary": "..."}`
-    - `{"summary": "..."}`: one summary
+      `{"summary": "..."}`; blank items give none
+    - `{"summary": "..."}`: one summary, or none when it is blank
     - any other non-empty object: stored whole, as its JSON text
 
     Args:
@@ -76,9 +76,9 @@ def _summaries_from_json(result: dict[str, Any]) -> list[str]:
                 contents.append(content)
         return contents
 
-    single = _non_empty_string(result.get("summary"))
-    if single:
-        return [single]
+    if isinstance(result.get("summary"), str):
+        single = _non_empty_string(result["summary"])
+        return [single] if single else []
 
     return [_to_json(result)] if result else []
 

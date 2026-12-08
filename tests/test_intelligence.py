@@ -347,6 +347,9 @@ class TestSummaryExtraction:
     def test_json_single_summary(self):
         assert extract("JSON", {"summary": "Single summary content"}) == ["Single summary content"]
 
+    def test_json_non_string_summary_stored_whole(self):
+        assert extract("JSON", {"summary": 3}) == ['{"summary":3}']
+
     def test_json_custom_fields_stored_whole(self):
         result = {"topic": "billing", "note": "café"}
         assert extract("JSON", result) == ['{"topic":"billing","note":"café"}']
@@ -360,6 +363,9 @@ class TestSummaryExtraction:
             ("JSON", {}),
             ("JSON", {"summaries": []}),
             ("JSON", {"summaries": ["", {"summary": "  "}]}),
+            ("JSON", {"summaries": ["", {"summary": " "}]}),
+            ("JSON", {"summary": ""}),
+            ("JSON", {"summary": "  "}),
             ("CLASSIFICATION", {"label": ""}),
             ("EXTRACTION", {"entities": []}),
             ("TEXT", "not a dict"),
@@ -435,6 +441,9 @@ class TestOperatorResultProcessor:
             ("TEXT", {"text": "  "}),
             ("JSON", {}),
             ("JSON", {"summaries": []}),
+            ("JSON", {"summaries": ["", {"summary": " "}]}),
+            ("JSON", {"summary": ""}),
+            ("JSON", {"summary": "  "}),
             ("CLASSIFICATION", {"label": ""}),
             ("EXTRACTION", {"entities": []}),
         ],
