@@ -35,6 +35,12 @@ def _remember(memory: dict[str, _V], account_sid: str, value: _V) -> None:
     memory[account_sid] = value
 
 
+def _retrieve_exception(task: asyncio.Task[Any]) -> None:
+    # Marks the error retrieved; the waiters that saw it have handled it.
+    if not task.cancelled():
+        task.exception()
+
+
 @dataclass(frozen=True)
 class TACConfigurationResult(Generic[ContextT]):
     """What the resolver returns for a known account.
@@ -76,10 +82,13 @@ class _Lookup:
     context: Any
 
 
-@dataclass(frozen=True)
-class _Build:
-    lookup: _Lookup
-    task: asyncio.Task[TAC]
+@dataclass(eq=False)
+class _Slot:
+    """One attempt to load an account: a shared lookup, then at most one build."""
+
+    lookup: asyncio.Task[_Lookup | None]
+    build: asyncio.Task[TAC] | None = None
+    waiters: int = 0
 
 
 @dataclass
@@ -144,8 +153,9 @@ class TACInstanceCache(Generic[ContextT]):
         self._sweep_interval = sweep_interval_seconds
 
         self._entries: dict[str, _Entry] = {}
-        self._lookups: dict[str, asyncio.Task[_Lookup | None]] = {}
-        self._builds: dict[str, _Build] = {}
+        # The current generation's slot per account. Held until its build
+        # finishes, or until its last waiter leaves without starting one.
+        self._slots: dict[str, _Slot] = {}
         self._unknown_until: dict[str, float] = {}
         self._failures: dict[str, _Failure] = {}
         self._generations: dict[str, int] = {}
@@ -198,28 +208,23 @@ class TACInstanceCache(Generic[ContextT]):
                 f"{failure.retry_at - now:.1f}s before retrying"
             )
 
-        build = self._builds.get(account_sid)
-        lookup = build.lookup if build is not None else await self._look_up_once(account_sid)
-        if lookup is None:
-            return None
-        # Per request, so a forged request can't fail a real one sharing the lookup.
-        if verify is not None and not verify(lookup.config.auth_token):
-            return None
-
-        # A request can start its own lookup in the moment between the shared
-        # lookup ending and its build starting, so join whatever that build made.
-        if self._is_current(account_sid, lookup.generation):
-            entry = self._entries.get(account_sid)
-            if entry is not None:
-                entry.last_used_at = _monotonic()
-                entry.claimed = True
-                return entry.tac
-        build = self._builds.get(account_sid)
-        if build is None or build.lookup.generation != lookup.generation:
-            build = self._start_build(account_sid, lookup)
-        # Shielded so a cancelled request doesn't cancel the build other
-        # requests for the account are waiting on.
-        tac = await asyncio.shield(build.task)
+        slot = self._slots.get(account_sid) or self._open_slot(account_sid)
+        slot.waiters += 1
+        try:
+            # Shielded so a cancelled request doesn't cancel the lookup or
+            # build other requests for the account are waiting on.
+            lookup = await asyncio.shield(slot.lookup)
+            if lookup is None:
+                return None
+            # Per request, so a forged request can't fail a real one sharing the lookup.
+            if verify is not None and not verify(lookup.config.auth_token):
+                return None
+            if slot.build is None:
+                slot.build = self._start_build(account_sid, slot, lookup)
+            tac = await asyncio.shield(slot.build)
+        finally:
+            slot.waiters -= 1
+            self._close_if_unused(account_sid, slot)
         entry = self._entries.get(account_sid)
         if entry is not None and entry.tac is tac and not entry.claimed:
             entry.claimed = True
@@ -248,8 +253,9 @@ class TACInstanceCache(Generic[ContextT]):
         TAC; a build already in flight still answers its waiters but isn't cached.
         """
         self._generations[account_sid] = self._generations.get(account_sid, 0) + 1
-        self._lookups.pop(account_sid, None)
-        self._builds.pop(account_sid, None)
+        # Requests already waiting keep the old slot and share its build,
+        # which isn't cached.
+        self._slots.pop(account_sid, None)
         self._unknown_until.pop(account_sid, None)
         self._failures.pop(account_sid, None)
         if account_sid in self._entries:
@@ -263,33 +269,38 @@ class TACInstanceCache(Generic[ContextT]):
             sweeper.cancel()
             await asyncio.gather(sweeper, return_exceptions=True)
         self._entries.clear()
-        self._lookups.clear()
-        self._builds.clear()
+        self._slots.clear()
         self._unknown_until.clear()
         self._failures.clear()
 
-    async def _look_up_once(self, account_sid: str) -> _Lookup | None:
-        """Resolve the account, sharing one resolver call between concurrent requests."""
-        task = self._lookups.get(account_sid)
-        if task is None:
-            generation = self._generations.get(account_sid, 0)
-            task = asyncio.get_running_loop().create_task(
-                self._guarded(account_sid, generation, self._look_up(account_sid, generation))
-            )
-            self._lookups[account_sid] = task
-            task.add_done_callback(lambda done: self._forget(self._lookups, account_sid, done))
-        return await asyncio.shield(task)
+    def _open_slot(self, account_sid: str) -> _Slot:
+        generation = self._generations.get(account_sid, 0)
+        lookup = asyncio.get_running_loop().create_task(
+            self._guarded(account_sid, generation, self._look_up(account_sid, generation))
+        )
+        lookup.add_done_callback(_retrieve_exception)
+        slot = _Slot(lookup=lookup)
+        # If every waiter was cancelled mid-lookup, nobody else will close it.
+        lookup.add_done_callback(lambda done: self._close_if_unused(account_sid, slot))
+        self._slots[account_sid] = slot
+        return slot
 
-    def _start_build(self, account_sid: str, lookup: _Lookup) -> _Build:
-        task = asyncio.get_running_loop().create_task(
+    def _start_build(self, account_sid: str, slot: _Slot, lookup: _Lookup) -> asyncio.Task[TAC]:
+        build = asyncio.get_running_loop().create_task(
             self._guarded(account_sid, lookup.generation, self._build(account_sid, lookup))
         )
-        build = _Build(lookup=lookup, task=task)
-        # An invalidated lookup still serves its own waiters, but no new requests.
-        if self._is_current(account_sid, lookup.generation):
-            self._builds[account_sid] = build
-            task.add_done_callback(lambda done: self._forget_build(account_sid, build))
+        build.add_done_callback(_retrieve_exception)
+        build.add_done_callback(lambda done: self._close_slot(account_sid, slot))
         return build
+
+    def _close_if_unused(self, account_sid: str, slot: _Slot) -> None:
+        """Close a slot no request can still build from: lookup done, no waiters, no build."""
+        if slot.waiters == 0 and slot.build is None and slot.lookup.done():
+            self._close_slot(account_sid, slot)
+
+    def _close_slot(self, account_sid: str, slot: _Slot) -> None:
+        if self._slots.get(account_sid) is slot:
+            del self._slots[account_sid]
 
     async def _guarded(self, account_sid: str, generation: int, step: Awaitable[_T]) -> _T:
         """Run a lookup or build with the account in log context, backing off if it fails."""
@@ -358,22 +369,6 @@ class TACInstanceCache(Generic[ContextT]):
 
     def _is_current(self, account_sid: str, generation: int) -> bool:
         return self._generations.get(account_sid, 0) == generation
-
-    @staticmethod
-    def _forget(
-        tasks: dict[str, asyncio.Task[Any]], account_sid: str, task: asyncio.Task[Any]
-    ) -> None:
-        if tasks.get(account_sid) is task:
-            del tasks[account_sid]
-        # Mark the error retrieved; the waiters that saw it have handled it.
-        if not task.cancelled():
-            task.exception()
-
-    def _forget_build(self, account_sid: str, build: _Build) -> None:
-        if self._builds.get(account_sid) is build:
-            del self._builds[account_sid]
-        if not build.task.cancelled():
-            build.task.exception()
 
     def _record_failure(self, account_sid: str, error: Exception) -> None:
         previous = self._failures.get(account_sid)

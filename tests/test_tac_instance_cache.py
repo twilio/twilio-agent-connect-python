@@ -292,6 +292,38 @@ class TestCaching:
         assert cache.size == 1
         await cache.shutdown()
 
+    @pytest.mark.asyncio
+    async def test_a_request_joins_a_lookup_whose_waiters_were_cancelled(self, clock: Any) -> None:
+        cache, tenants, configured = make_cache()
+        tenants.gate = asyncio.Event()
+        cancelled = asyncio.ensure_future(cache.get_tac(SID_A))
+        await asyncio.sleep(0)
+        cancelled.cancel()
+        await asyncio.gather(cancelled, return_exceptions=True)
+        joined = asyncio.ensure_future(get(cache, SID_A))
+        await asyncio.sleep(0)
+        tenants.gate.set()
+        await joined
+        assert tenants.calls == [SID_A]
+        assert len(configured.calls) == 1
+        await cache.shutdown()
+
+    @pytest.mark.asyncio
+    async def test_drops_a_finished_lookup_whose_waiters_were_cancelled(self, clock: Any) -> None:
+        cache, tenants, configured = make_cache()
+        tenants.gate = asyncio.Event()
+        cancelled = asyncio.ensure_future(cache.get_tac(SID_A))
+        await asyncio.sleep(0)
+        cancelled.cancel()
+        await asyncio.gather(cancelled, return_exceptions=True)
+        tenants.gate.set()
+        for _ in range(5):
+            await asyncio.sleep(0)
+        assert cache._slots == {}
+        await get(cache, SID_A)
+        assert len(configured.calls) == 1
+        await cache.shutdown()
+
     @staticmethod
     def gated_lookups(gates: list[asyncio.Event]) -> Any:
         """A resolver whose nth call waits on the nth gate."""
@@ -787,6 +819,20 @@ class TestIdleEviction:
 
 
 class TestInvalidate:
+    @pytest.mark.asyncio
+    async def test_requests_sharing_an_invalidated_lookup_share_one_build(self, clock: Any) -> None:
+        cache, tenants, configured = make_cache()
+        tenants.gate = asyncio.Event()
+        waiters = [asyncio.ensure_future(get(cache, SID_A)) for _ in range(3)]
+        await asyncio.sleep(0)
+        cache.invalidate(SID_A)
+        tenants.gate.set()
+        first, second, third = await asyncio.gather(*waiters)
+        assert first is second is third
+        assert len(configured.calls) == 1
+        assert cache.size == 0
+        await cache.shutdown()
+
     @pytest.mark.asyncio
     async def test_next_request_builds_with_the_new_config(self, clock: Any) -> None:
         cache, tenants, _ = make_cache()
