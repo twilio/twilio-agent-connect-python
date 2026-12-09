@@ -80,9 +80,9 @@ class StatusCallback(BaseModel):
 class ParticipantAddress(BaseModel):
     """Communication address for a conversation participant."""
 
-    channel: Literal["VOICE", "SMS", "RCS", "EMAIL", "WHATSAPP", "CHAT", "API", "SYSTEM"] = Field(
-        ..., description="The channel for Communication (VOICE, SMS, EMAIL, etc.)"
-    )
+    channel: Literal[
+        "VOICE", "SMS", "RCS", "EMAIL", "WHATSAPP", "CHAT", "VIDEO", "API", "SYSTEM"
+    ] = Field(..., description="The channel for Communication (VOICE, SMS, EMAIL, etc.)")
     address: str = Field(..., description="The address value (phone number, email, etc.)")
     channel_id: str | None = Field(
         default=None,
@@ -261,7 +261,7 @@ class ParticipantResponse(BaseModel):
     id: str = Field(..., description="Participant ID")
     conversation_id: str = Field(..., alias="conversationId", description="Conversation ID")
     account_id: str = Field(..., alias="accountId", description="Account ID")
-    name: str = Field(..., description="Participant display name")
+    name: str | None = Field(None, description="Participant display name")
     type: Literal["HUMAN_AGENT", "CUSTOMER", "AI_AGENT", "AGENT", "UNKNOWN"] | None = Field(
         None, description="Type of Participant in the Conversation"
     )

@@ -188,6 +188,20 @@ class ConversationClient(BaseAPIClient):
             raise
 
     async def list_participants(self, conversation_id: str) -> list[ParticipantResponse]:
+        """
+        List the participants in a conversation.
+
+        Args:
+            conversation_id: Conversation ID
+
+        Returns:
+            The conversation's participants. An empty list means the conversation
+            has none; a failed lookup raises instead.
+
+        Raises:
+            httpx.HTTPError: If the API request fails or times out
+            ValueError: If the response doesn't match the participant schema
+        """
         url = f"{self.base_url}/v2/Conversations/{conversation_id}/Participants"
 
         try:
@@ -198,16 +212,19 @@ class ConversationClient(BaseAPIClient):
                 return [ParticipantResponse(**p) for p in participants]
         except httpx.TimeoutException:
             self.logger.error(f"Timeout listing participants for conversation {conversation_id}")
-            return []
+            raise
         except httpx.HTTPError as e:
             self.logger.error(f"Failed to list participants: {describe_error(e)}")
-            return []
+            raise
         except ValueError as e:
-            self.logger.error(
+            # Re-raised without the original, whose message would carry the
+            # response content (participant names and addresses).
+            message = (
                 f"Invalid list participants response for conversation {conversation_id}: "
                 f"{describe_error(e)}"
             )
-            return []
+            self.logger.error(message)
+            raise ValueError(message) from None
 
     async def create_conversation(
         self,
