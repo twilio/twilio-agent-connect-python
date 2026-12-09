@@ -289,7 +289,7 @@ class OperatorResult(BaseModel):
     output_format: str = Field(
         ...,
         alias="outputFormat",
-        description="Output format. Allowed values: CLASSIFICATION, EXTRACTION, GENERATION, JSON",
+        description="Output format. Allowed values: CLASSIFICATION, TEXT, EXTRACTION, JSON",
         json_schema_extra={"example": "JSON"},
     )
     result: Any = Field(

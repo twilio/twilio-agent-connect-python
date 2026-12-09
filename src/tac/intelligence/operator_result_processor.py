@@ -38,8 +38,12 @@ def _extract_profile_ids(operator_result: "OperatorResult") -> list[str]:
     return profile_ids
 
 
+# The `outputFormat` values of the Intelligence v3 API, matched exactly.
+_OUTPUT_FORMATS = frozenset({"TEXT", "JSON", "CLASSIFICATION", "EXTRACTION"})
+
+
 def _to_json(value: Any) -> str:
-    """Serialize `value` as compact JSON, matching JavaScript's `JSON.stringify`."""
+    """Serialize `value` as compact JSON, like JavaScript's `JSON.stringify`."""
     return json.dumps(value, separators=(",", ":"), ensure_ascii=False)
 
 
@@ -301,6 +305,19 @@ class OperatorResultProcessor:
                 success=True,
                 skipped=True,
                 skip_reason="Operator SID mismatch",
+            )
+
+        output_format = operator_result.output_format
+        if output_format not in _OUTPUT_FORMATS:
+            self.logger.warning(
+                f"Skipping operator result {operator_result.id} with an unsupported "
+                f"output format: {output_format}"
+            )
+            return OperatorProcessingResult(
+                success=True,
+                event_type="summary",
+                skipped=True,
+                skip_reason=f"Unsupported output format: {output_format}",
             )
 
         summary_contents = _extract_summaries(operator_result)

@@ -462,6 +462,27 @@ class TestOperatorResultProcessor:
         mock_memory_client.create_conversation_summaries.assert_not_called()
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("output_format", ["GENERATION", "text", "UNKNOWN_FORMAT"])
+    async def test_process_event_skips_unsupported_output_format(
+        self, processor, mock_memory_client, output_format
+    ):
+        """A format outside the spec gets its own skip reason and a warning, not "empty"."""
+        payload = make_valid_event(
+            operator_id=VALID_SUMMARY_OPERATOR_SID, result={"text": "Not read"}
+        )
+        payload["operatorResults"][0]["outputFormat"] = output_format
+        with patch.object(processor.logger, "warning") as log_warning:
+            result = await processor.process_event(payload)
+
+        assert result.success is True
+        assert result.skipped is True
+        assert result.created_count == 0
+        assert result.skip_reason == f"Unsupported output format: {output_format}"
+        log_warning.assert_called_once()
+        assert output_format in str(log_warning.call_args)
+        mock_memory_client.create_conversation_summaries.assert_not_called()
+
+    @pytest.mark.asyncio
     async def test_process_event_real_text_summary_payload(self, processor, mock_memory_client):
         """A Rule Execution webhook from the prebuilt Summary operator stores its text."""
         payload = {
