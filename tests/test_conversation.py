@@ -1413,3 +1413,111 @@ class TestConversationClient:
             json={"metadata": {"appointment_id": "apt_42"}},
         )
         assert result.metadata == {"existing": "kept", "appointment_id": "apt_42"}
+
+
+def _participants_client(body: object, status: int = 200) -> ConversationClient:
+    """A ConversationClient whose HTTP calls all return ``body`` with ``status``."""
+    client = ConversationClient(api_key="SK1", api_secret="secret", configuration_id="conv_cfg_1")
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(status, json=body)
+
+    client._get_client = lambda: httpx.AsyncClient(  # type: ignore[method-assign]
+        base_url=client.base_url, transport=httpx.MockTransport(handler)
+    )
+    return client
+
+
+def _participant(**overrides: object) -> dict[str, object]:
+    participant: dict[str, object] = {
+        "id": "PA1",
+        "conversationId": "conv_1",
+        "accountId": "AC1",
+        "name": "Dana",
+        "type": "CUSTOMER",
+        "addresses": [{"channel": "SMS", "address": "+18005550100"}],
+    }
+    participant.update(overrides)
+    return participant
+
+
+class TestListParticipants:
+    """list_participants raises on failure instead of reporting no participants."""
+
+    @pytest.mark.asyncio
+    async def test_returns_participants(self) -> None:
+        client = _participants_client({"participants": [_participant()], "meta": {}})
+
+        participants = await client.list_participants("conv_1")
+
+        assert [p.id for p in participants] == ["PA1"]
+
+    @pytest.mark.asyncio
+    async def test_empty_conversation_returns_empty_list(self) -> None:
+        client = _participants_client({"participants": [], "meta": {}})
+
+        assert await client.list_participants("conv_1") == []
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("status", [404, 500, 503])
+    async def test_http_error_raises(self, status: int) -> None:
+        client = _participants_client({"code": 20404}, status=status)
+
+        with pytest.raises(httpx.HTTPStatusError):
+            await client.list_participants("conv_1")
+
+    @pytest.mark.asyncio
+    async def test_timeout_raises(self) -> None:
+        client = ConversationClient(
+            api_key="SK1", api_secret="secret", configuration_id="conv_cfg_1"
+        )
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            raise httpx.ReadTimeout("timed out", request=request)
+
+        client._get_client = lambda: httpx.AsyncClient(  # type: ignore[method-assign]
+            transport=httpx.MockTransport(handler)
+        )
+
+        with pytest.raises(httpx.TimeoutException):
+            await client.list_participants("conv_1")
+
+    @pytest.mark.asyncio
+    async def test_invalid_participant_raises_value_error(self) -> None:
+        client = _participants_client({"participants": [{"name": "Dana"}], "meta": {}})
+
+        with pytest.raises(ValueError, match="Invalid list participants response"):
+            await client.list_participants("conv_1")
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("name", ["absent", None])
+    async def test_participant_without_name_is_kept(self, name: object) -> None:
+        """The spec marks ``name`` optional and nullable; one nameless participant
+        mustn't fail the whole list."""
+        nameless = _participant(id="PA2")
+        if name == "absent":
+            del nameless["name"]
+        else:
+            nameless["name"] = name
+        client = _participants_client({"participants": [_participant(), nameless], "meta": {}})
+
+        participants = await client.list_participants("conv_1")
+
+        assert [p.id for p in participants] == ["PA1", "PA2"]
+        assert participants[1].name is None
+
+    @pytest.mark.asyncio
+    async def test_video_address_is_kept(self) -> None:
+        """VIDEO is in the spec's address channel enum."""
+        client = _participants_client(
+            {
+                "participants": [
+                    _participant(addresses=[{"channel": "VIDEO", "address": "room-1"}])
+                ],
+                "meta": {},
+            }
+        )
+
+        participants = await client.list_participants("conv_1")
+
+        assert participants[0].addresses[0].channel == "VIDEO"

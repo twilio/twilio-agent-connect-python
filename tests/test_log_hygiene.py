@@ -351,13 +351,18 @@ async def test_invalid_participants_response_logs_no_content(
     records: list[logging.LogRecord],
 ) -> None:
     client = _conversation_client()
-    with patch.object(
-        client, "_get_client", _responding_client({"participants": [{"name": SECRET}]})
+    with (
+        patch.object(
+            client, "_get_client", _responding_client({"participants": [{"name": SECRET}]})
+        ),
+        pytest.raises(ValueError) as excinfo,
     ):
-        assert await client.list_participants("conv_1") == []
+        await client.list_participants("conv_1")
 
     assert "Invalid list participants response for conversation conv_1" in _logged(records)
     assert SECRET not in _logged(records)
+    assert SECRET not in str(excinfo.value)
+    assert excinfo.value.__cause__ is None
 
 
 @pytest.mark.asyncio

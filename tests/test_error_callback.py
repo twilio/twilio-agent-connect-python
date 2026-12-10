@@ -185,3 +185,67 @@ class TestReconcileFailureRoutesToOnError:
             await channel._handle_communication_created(webhook_event)
 
         assert message_ready_calls == []
+
+
+def _inbound(channel: str, author: str, agent: str) -> dict[str, Any]:
+    return {
+        "id": "comms_communication_01outage",
+        "conversationId": "CH_outage",
+        "accountId": "ACtest123",
+        "author": {"address": author, "channel": channel, "participantId": "PA_C"},
+        "content": {"type": "TEXT", "text": "hi"},
+        "recipients": [{"address": agent, "channel": channel, "participantId": "PA_A"}],
+        "createdAt": "2026-04-27T00:00:00Z",
+    }
+
+
+class TestConversationOrchestratorOutage:
+    """A failed participant lookup drops the inbound through on_error.
+
+    Driven through the real ConversationClient, so a 5xx from Conversation
+    Orchestrator isn't mistaken for a conversation with no participants: no
+    participant is added or promoted, and the reason names the lookup.
+    """
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("channel_name", ["SMS", "CHAT"])
+    async def test_participant_lookup_5xx_drops_inbound(self, channel_name: str) -> None:
+        from tac.channels.chat import ChatChannel
+
+        tac = TAC(get_test_config())
+        if channel_name == "SMS":
+            channel: SMSChannel | ChatChannel = SMSChannel(tac)
+            event = _inbound("SMS", "+12345678901", "+15551234567")
+        else:
+            channel = ChatChannel(tac, config={"agent_address": "ai-assistant"})
+            event = _inbound("CHAT", "user@example.com", "ai-assistant")
+
+        requests: list[httpx.Request] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            requests.append(request)
+            return httpx.Response(503, json={"code": 20503})
+
+        client = tac.conversation_orchestrator_client
+        assert client is not None
+        message_ready = AsyncMock(return_value=None)
+        error_calls: list[tuple[Exception, dict[str, Any]]] = []
+        tac.on_message_ready(message_ready)
+        tac.on_error(lambda error, context: error_calls.append((error, context)))
+
+        with patch.object(
+            client,
+            "_get_client",
+            lambda: httpx.AsyncClient(transport=httpx.MockTransport(handler)),
+        ):
+            await channel._handle_communication_created(event)
+
+        assert [(r.method, r.url.path) for r in requests] == [
+            ("GET", "/v2/Conversations/CH_outage/Participants")
+        ]
+        message_ready.assert_not_called()
+        assert len(error_calls) == 1
+        error, context = error_calls[0]
+        assert context["dropped_inbound"] is True
+        assert context["conversation_id"] == "CH_outage"
+        assert "Could not read participants" in str(error)
