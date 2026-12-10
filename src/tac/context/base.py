@@ -1,6 +1,6 @@
 import platform
 from enum import Enum
-from typing import get_args
+from typing import Any, get_args
 
 import httpx
 from pydantic import BaseModel, ValidationError
@@ -64,6 +64,18 @@ def describe_error(error: Exception) -> str:
     if isinstance(code, int) and not isinstance(code, bool):
         description += f", Twilio error code {code}"
     return description
+
+
+def error_log_fields(error: Exception) -> dict[str, Any]:
+    """Log fields for a caught error, as the TypeScript SDK's `errorLogFields` gives.
+
+    A failed API call or validation is described by `describe_error` and logged
+    without its traceback, which would repeat the request, response or input.
+    Any other error keeps its message and traceback.
+    """
+    if isinstance(error, (httpx.HTTPError, ValidationError)):
+        return {"error": describe_error(error), "exc_info": False}
+    return {"error": str(error), "exc_info": True}
 
 
 class PartnerConnector(Enum):

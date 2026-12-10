@@ -7,6 +7,7 @@ from collections.abc import Callable, Iterator
 from typing import Any
 from unittest.mock import patch
 
+import httpx
 import pytest
 
 from tac import TAC, TACConfig
@@ -595,6 +596,24 @@ class TestBuildFailures:
         await cache.shutdown()
 
     @pytest.mark.asyncio
+    async def test_logs_a_failed_api_call_in_a_build_without_its_content(self, clock: Any) -> None:
+        request = httpx.Request("GET", "https://api.example.com/v1/Configurations?token=token-a")
+        failure = httpx.HTTPStatusError(
+            "Client error for url https://api.example.com/v1/Configurations?token=token-a",
+            request=request,
+            response=httpx.Response(401, request=request),
+        )
+        cache, tenants, _ = make_cache()
+        tenants.fail[SID_A] = failure
+        with _capture_tac_logs() as records, pytest.raises(httpx.HTTPStatusError):
+            await cache.get_tac(SID_A)
+        failed: Any = next(r for r in records if r.getMessage() == "TAC build failed")
+        assert failed.error == "GET /v1/Configurations: status 401"
+        assert not failed.exc_info
+        assert not failed.exc_text
+        await cache.shutdown()
+
+    @pytest.mark.asyncio
     async def test_doubles_the_backoff_up_to_the_max(self, clock: Any) -> None:
         cache, tenants, _ = make_cache(build_retry_backoff_seconds=(1, 4))
         tenants.fail[SID_A] = RuntimeError("down")
@@ -750,6 +769,19 @@ class TestMaxTenants:
             (await get(cache, SID_A)).track_activity()
             await get(cache, SID_B)
             assert [r.getMessage() for r in records].count(message) == 2
+        await cache.shutdown()
+
+    @pytest.mark.asyncio
+    async def test_invalidate_back_under_the_cap_rearms_the_all_busy_warning(
+        self, clock: Any
+    ) -> None:
+        cache, _, _ = make_cache(max_tenants=1)
+        (await get(cache, SID_A)).track_activity()
+        (await get(cache, SID_B)).track_activity()
+        assert cache._warned_all_busy
+        cache.invalidate(SID_B)
+        # A busy rebuild before the next sweep would otherwise go unwarned.
+        assert not cache._warned_all_busy
         await cache.shutdown()
 
     @pytest.mark.asyncio

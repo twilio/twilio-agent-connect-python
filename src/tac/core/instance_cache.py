@@ -12,7 +12,7 @@ from typing import Any, Generic, TypeVar
 
 from pydantic import ValidationError
 
-from tac.context.base import describe_error
+from tac.context.base import describe_error, error_log_fields
 from tac.core.config import TACConfig
 from tac.core.logging import (
     _configure_tac_logger_once,
@@ -410,12 +410,12 @@ class TACInstanceCache(Generic[ContextT]):
         _remember(
             self._failures, account_sid, _Failure(retry_at=_monotonic() + wait, backoff=backoff)
         )
-        logger.error(
-            "TAC build failed", wait_ms=round(wait * 1000), error=str(error), exc_info=True
-        )
+        logger.error("TAC build failed", wait_ms=round(wait * 1000), **error_log_fields(error))
 
     def _evict(self, account_sid: str, reason: str) -> None:
         del self._entries[account_sid]
+        if len(self._entries) <= self._max_tenants:
+            self._warned_all_busy = False
         with log_context(account_sid=account_sid):
             logger.info("Evicting TAC", reason=reason)
 

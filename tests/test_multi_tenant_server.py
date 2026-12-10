@@ -9,6 +9,7 @@ from typing import Any
 from unittest.mock import AsyncMock, patch
 from urllib.parse import urlencode
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 from httpx import ASGITransport, AsyncClient, Response
@@ -28,6 +29,20 @@ TOKEN_A = "token-a"
 TOKEN_B = "token-b"
 TOKENS = {SID_A: TOKEN_A, SID_B: TOKEN_B}
 BASE = "http://test"
+
+
+def http_failure() -> httpx.HTTPStatusError:
+    """A failed API call whose message, request and response all carry content."""
+    request = httpx.Request(
+        "POST",
+        "https://api.example.com/v1/Profiles?token=token-a",
+        content=b'{"to": "+15555550100"}',
+    )
+    return httpx.HTTPStatusError(
+        "Client error for url https://api.example.com/v1/Profiles?token=token-a",
+        request=request,
+        response=httpx.Response(401, request=request, text='{"message": "token-a"}'),
+    )
 
 
 def tenant_config(sid: str, **overrides: object) -> dict[str, Any]:
@@ -264,6 +279,18 @@ class TestInboundCallTwiml:
         assert failed[0].exc_text and "db down" in failed[0].exc_text
 
     @pytest.mark.asyncio
+    async def test_logs_a_failed_api_call_in_get_tac_without_its_content(self) -> None:
+        tenants = Tenants(make_tac(SID_A))
+        tenants.errors[SID_A] = http_failure()
+        server = make_server(tenants)
+        with _capture_tac_logs() as records:
+            await post_form(server, "/twiml", call_params(SID_A), TOKEN_A)
+        failed: Any = next(r for r in records if r.getMessage() == "TAC lookup failed")
+        assert failed.error == "POST /v1/Profiles: status 401"
+        assert not failed.exc_info
+        assert not failed.exc_text
+
+    @pytest.mark.asyncio
     async def test_returns_500_when_the_tenant_has_no_voice_channel(self) -> None:
         server = make_server(Tenants(make_tac(SID_A, voice=False)))
         response = await post_form(server, "/twiml", call_params(SID_A), TOKEN_A)
@@ -361,6 +388,40 @@ class TestCallbacksOnMintedUrls:
         failed: Any = next(r for r in records if r.getMessage() == message)
         assert failed.error == "handler broke"
         assert failed.account_sid == SID_A
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("path", "handler", "message"),
+        [
+            (
+                "/twilio/call-events/status",
+                "handle_call_status_event",
+                "Call status callback error",
+            ),
+            ("/twilio/call-events/amd", "handle_amd_event", "Call amd callback error"),
+            (
+                "/twilio/call-events/recording",
+                "handle_recording_event",
+                "Call recording callback error",
+            ),
+            (
+                "/conversation-relay-callback",
+                "handle_twilio_provider_callback",
+                "ConversationRelay callback error",
+            ),
+        ],
+    )
+    async def test_logs_a_failed_api_call_in_a_voice_callback_without_its_content(
+        self, path: str, handler: str, message: str
+    ) -> None:
+        server = make_server(Tenants(make_tac(SID_A)))
+        failing = AsyncMock(side_effect=http_failure())
+        with _capture_tac_logs() as records, patch.object(VoiceChannel, handler, failing):
+            await post_form(server, path, call_params(SID_A), TOKEN_A)
+        failed: Any = next(r for r in records if r.getMessage() == message)
+        assert failed.error == "POST /v1/Profiles: status 401"
+        assert not failed.exc_info
+        assert not failed.exc_text
 
     @pytest.mark.asyncio
     async def test_logs_a_rejection_with_its_path_and_no_query(self) -> None:
@@ -549,6 +610,20 @@ class TestConversationWebhook:
         assert record.error == "send failed for ***"
         assert "send failed for ***" in record.exc_text
         assert "+15555550100" not in record.exc_text
+
+    @pytest.mark.asyncio
+    async def test_logs_a_failed_api_call_in_a_channel_without_its_content(self) -> None:
+        tac = make_tac(SID_A, voice=False, sms=True)
+        server = make_server(Tenants(tac))
+        failing = AsyncMock(side_effect=http_failure())
+
+        with _capture_tac_logs() as records, patch.object(SMSChannel, "process_webhook", failing):
+            await post_json(server, "/webhook", co_webhook(SID_A), TOKEN_A)
+            await asyncio.sleep(0.01)
+        record: Any = next(r for r in records if r.getMessage() == "Webhook processing error")
+        assert record.error == "POST /v1/Profiles: status 401"
+        assert not record.exc_info
+        assert not record.exc_text
 
     @pytest.mark.asyncio
     async def test_logs_a_validation_failure_without_the_payload(self) -> None:

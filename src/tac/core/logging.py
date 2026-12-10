@@ -118,15 +118,23 @@ def _scrub_pii(value: str) -> str:
     return value
 
 
-def _scrub_field(value: Any) -> Any:
-    """`_scrub_pii` every string in `value`, copying containers instead of mutating the caller's."""
+def _scrub_field(value: Any, seen: frozenset[int] = frozenset()) -> Any:
+    """`_scrub_pii` every string in `value`, copying containers.
+
+    Subclasses come back as their base container (a named tuple as a tuple), since
+    their constructors can't be relied on to take an iterable.
+    """
     if isinstance(value, str):
         return _scrub_pii(value)
+    if not isinstance(value, (Mapping, list, tuple, set, frozenset)):
+        return value
+    if id(value) in seen:
+        return "[Circular]"
+    seen = seen | {id(value)}
     if isinstance(value, Mapping):
-        return {k: _scrub_field(v) for k, v in value.items()}
-    if isinstance(value, (list, tuple, set, frozenset)):
-        return type(value)(_scrub_field(v) for v in value)
-    return value
+        return {k: _scrub_field(v, seen) for k, v in value.items()}
+    base = next(t for t in (list, tuple, set, frozenset) if isinstance(value, t))
+    return base(_scrub_field(v, seen) for v in value)
 
 
 class _ScrubPiiFilter(logging.Filter):

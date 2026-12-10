@@ -3,7 +3,8 @@
 import json
 import logging
 from collections.abc import Iterator
-from typing import Any
+from typing import Any, NamedTuple
+from urllib.parse import urlparse
 
 import pytest
 
@@ -239,3 +240,32 @@ class TestMasksRecordsForAppHandlers:
 
         output = json.loads(app_handler.format(app_handler.records[0]))
         assert "ValueError: lookup failed for ***" in output["exception"]
+
+    def test_logs_named_tuples_and_masks_their_values(self, tac_logger: logging.Logger) -> None:
+        class Address(NamedTuple):
+            phone: str
+            label: str
+
+        app_handler = Records()
+        tac_logger.addHandler(app_handler)
+        tac_logger.setLevel(logging.DEBUG)
+        logger = get_logger("test_masking")
+
+        logger.info("event", endpoint=urlparse("https://agents.example.com/path"))
+        logger.info("event", address=Address("+15555550100", "home"))
+
+        records: Any = app_handler.records
+        assert records[0].endpoint == ("https", "agents.example.com", "/path", "", "", "")
+        assert records[1].address == ("***", "home")
+
+    def test_logs_a_self_referencing_field(self, tac_logger: logging.Logger) -> None:
+        app_handler = Records()
+        tac_logger.addHandler(app_handler)
+        tac_logger.setLevel(logging.DEBUG)
+        details: dict[str, Any] = {"caller": "+15555550100"}
+        details["self"] = details
+
+        get_logger("test_masking").info("event", details=details)
+
+        record: Any = app_handler.records[0]
+        assert record.details == {"caller": "***", "self": "[Circular]"}
