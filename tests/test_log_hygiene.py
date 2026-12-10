@@ -451,9 +451,7 @@ def _tac(**overrides: Any) -> TAC:
         voice_public_domain="example.com",
         **overrides,
     )
-    # setup_logging() would replace the handler the records fixture added.
-    with patch("tac.core.tac.setup_logging"):
-        return TAC(config)
+    return TAC(config)
 
 
 @pytest.mark.asyncio

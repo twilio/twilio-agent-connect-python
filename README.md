@@ -216,6 +216,22 @@ Telemetry is on by default. To disable it, set the following environment variabl
 TAC_ANALYTICS_DISABLED=true
 ```
 
+## Logging
+
+TAC logs to the standard library's `tac` logger and masks phone numbers and email addresses in its records. Set the level with `TWILIO_LOG_LEVEL`.
+
+The first `TAC` you create configures that logger, unless it already has a handler: it sets the level (from `TACConfig.log_level`) and adds a handler that writes to stdout and doesn't propagate to the root logger. Later `TAC`s leave it alone, so a second `TAC` with a different `log_level` doesn't change the level. In multi-tenant mode, `create_tac_instance_cache()` and `TACFastAPIServer(get_tac=...)` configure it the same way when you create them, at `TWILIO_LOG_LEVEL` (default `INFO`), and a tenant's `log_level` is ignored. The cache has no logger option. To send TAC's logs elsewhere, configure the logger before creating a `TAC`, a cache or a server:
+
+```python
+import logging
+
+tac_logger = logging.getLogger("tac")
+tac_logger.addHandler(my_handler)
+tac_logger.setLevel(logging.INFO)
+```
+
+Masking still applies with your own handlers. In a multi-tenant server, records from a tenant's TAC, and from its clients and channels, carry that tenant's `account_sid`, inside a request or not (for a TAC from your own `get_tac`, from its first request on). Error records include the error message and traceback, masked.
+
 ## Learn More
 
 **Examples & Guides:**

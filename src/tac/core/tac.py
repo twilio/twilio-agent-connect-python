@@ -12,7 +12,12 @@ from tac.context.conversation import ConversationClient
 from tac.context.knowledge import KnowledgeClient
 from tac.context.memory import MemoryClient
 from tac.core.config import TACConfig
-from tac.core.logging import get_logger, setup_logging
+from tac.core.logging import (
+    _configure_tac_logger_once,
+    _constructing_tac,
+    _new_tac_log_fields,
+    _tac_bound_logger,
+)
 from tac.intelligence.operator_result_processor import OperatorResultProcessor
 from tac.models.conversation import ParticipantResponse
 from tac.models.intelligence import OperatorProcessingResult
@@ -55,9 +60,49 @@ class TAC:
         else:
             raise ValueError("Config must be TACConfig instance or dictionary")
 
-        setup_logging(log_level=self.config.log_level, log_format="console")
-        self.logger = get_logger(__name__)
+        _configure_tac_logger_once(self.config.log_level)
+        # Shared by this TAC's loggers and those of its clients, channels and
+        # providers; a multi-tenant server adds `account_sid` on first use.
+        self._log_fields = _new_tac_log_fields()
+        self.logger = _tac_bound_logger(__name__, self._log_fields)
+        with _constructing_tac(self._log_fields):
+            self._init_clients()
 
+        self._message_ready_callback: (
+            Callable[[str, ConversationSession, TACMemoryResponse | None], str | None]
+            | Callable[[str, ConversationSession, TACMemoryResponse | None], Awaitable[str | None]]
+            | None
+        ) = None
+
+        self._interrupt_callback: (
+            Callable[[ConversationSession, InterruptMessage], None]
+            | Callable[[ConversationSession, InterruptMessage], Awaitable[None]]
+            | None
+        ) = None
+
+        self._conversation_ended_callback: (
+            Callable[[ConversationSession], None]
+            | Callable[[ConversationSession], Awaitable[None]]
+            | None
+        ) = None
+
+        self._error_callback: (
+            Callable[[Exception, dict[str, Any]], None]
+            | Callable[[Exception, dict[str, Any]], Awaitable[None]]
+            | None
+        ) = None
+
+        # In-flight or recent participant lookups, keyed by conversation id —
+        # see _list_participants_shared.
+        self._participant_lookups: ExpiringDict[asyncio.Future[list[ParticipantResponse]]] = (
+            ExpiringDict(ttl_seconds=_SHARED_PARTICIPANTS_TTL_SECONDS)
+        )
+
+        self._channels: dict[str, BaseChannel] = {}
+        self._open_activities = 0
+        self._idle_since = _monotonic()
+
+    def _init_clients(self) -> None:
         self.conversation_orchestrator_client: ConversationClient | None = None
         self.conversation_memory_client: MemoryClient | None = None
 
@@ -119,40 +164,6 @@ class TAC:
             )
             self.logger.info("Conversation Intelligence processor initialized")
 
-        self._message_ready_callback: (
-            Callable[[str, ConversationSession, TACMemoryResponse | None], str | None]
-            | Callable[[str, ConversationSession, TACMemoryResponse | None], Awaitable[str | None]]
-            | None
-        ) = None
-
-        self._interrupt_callback: (
-            Callable[[ConversationSession, InterruptMessage], None]
-            | Callable[[ConversationSession, InterruptMessage], Awaitable[None]]
-            | None
-        ) = None
-
-        self._conversation_ended_callback: (
-            Callable[[ConversationSession], None]
-            | Callable[[ConversationSession], Awaitable[None]]
-            | None
-        ) = None
-
-        self._error_callback: (
-            Callable[[Exception, dict[str, Any]], None]
-            | Callable[[Exception, dict[str, Any]], Awaitable[None]]
-            | None
-        ) = None
-
-        # In-flight or recent participant lookups, keyed by conversation id —
-        # see _list_participants_shared.
-        self._participant_lookups: ExpiringDict[asyncio.Future[list[ParticipantResponse]]] = (
-            ExpiringDict(ttl_seconds=_SHARED_PARTICIPANTS_TTL_SECONDS)
-        )
-
-        self._channels: dict[str, BaseChannel] = {}
-        self._open_activities = 0
-        self._idle_since = _monotonic()
-
     def _enable_account_sid_in_callback_urls(self) -> None:
         """Add `accountSid` to the callback URLs this TAC mints.
 
@@ -160,6 +171,14 @@ class TAC:
         `create_tac_instance_cache()`, which route callbacks by that tag.
         """
         self.config._account_sid_in_callback_urls = True
+
+    def _tag_logs_with_account_sid(self) -> None:
+        """Add `account_sid` to every log record from this TAC and its components.
+
+        Called by the multi-tenant `TACFastAPIServer` when it serves the TAC, so
+        a TAC from a custom `get_tac` is tagged like a cache-built one.
+        """
+        self._log_fields["account_sid"] = self.config.account_sid
 
     def register_channel(self, channel: "BaseChannel") -> None:
         """Register a channel built for this TAC, so a server can find it.

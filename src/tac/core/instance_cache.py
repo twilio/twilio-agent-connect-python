@@ -13,7 +13,12 @@ from typing import Any, Generic, TypeVar
 from pydantic import ValidationError
 
 from tac.core.config import TACConfig
-from tac.core.logging import get_logger, log_context
+from tac.core.logging import (
+    _configure_tac_logger_once,
+    _without_log_context,
+    get_logger,
+    log_context,
+)
 from tac.core.tac import TAC
 
 ContextT = TypeVar("ContextT")
@@ -165,6 +170,8 @@ class TACInstanceCache(Generic[ContextT]):
         self._sweeper: asyncio.Task[None] | None = None
         self._warned_all_busy = False
         self._closed = False
+        # Before the first build too, so early warnings are formatted and masked.
+        _configure_tac_logger_once()
 
     @property
     def size(self) -> int:
@@ -208,8 +215,8 @@ class TACInstanceCache(Generic[ContextT]):
         failure = self._failures.get(account_sid)
         if failure is not None and now < failure.retry_at:
             raise RuntimeError(
-                f"TAC build for this account failed; backing off for "
-                f"{failure.retry_at - now:.1f}s before retrying"
+                f"TAC build for {account_sid} failed recently; backing off for "
+                f"{round((failure.retry_at - now) * 1000)} ms"
             )
 
         slot = self._slots.get(account_sid) or self._open_slot(account_sid)
@@ -265,7 +272,7 @@ class TACInstanceCache(Generic[ContextT]):
         self._unknown_until.pop(account_sid, None)
         self._failures.pop(account_sid, None)
         if account_sid in self._entries:
-            self._evict(account_sid, "invalidated")
+            self._evict(account_sid, "invalidate")
 
     async def shutdown(self) -> None:
         """Stop the sweep and drop every TAC. `get_tac` raises afterwards."""
@@ -402,7 +409,9 @@ class TACInstanceCache(Generic[ContextT]):
         _remember(
             self._failures, account_sid, _Failure(retry_at=_monotonic() + wait, backoff=backoff)
         )
-        logger.error("TAC build failed", wait_seconds=wait, error_type=type(error).__name__)
+        logger.error(
+            "TAC build failed", wait_ms=round(wait * 1000), error=str(error), exc_info=True
+        )
 
     def _evict(self, account_sid: str, reason: str) -> None:
         del self._entries[account_sid]
@@ -423,13 +432,18 @@ class TACInstanceCache(Generic[ContextT]):
         )
         for _, sid in idle[:excess]:
             self._evict(sid, "max_tenants")
-        if len(self._entries) > self._max_tenants and not self._warned_all_busy:
+        if len(self._entries) <= self._max_tenants:
+            self._warned_all_busy = False
+        elif not self._warned_all_busy:
             self._warned_all_busy = True
-            logger.warning(
-                "Every cached TAC is busy; running over max_tenants",
-                size=len(self._entries),
-                max_tenants=self._max_tenants,
-            )
+            # Cache-wide, so not tagged with the tenant whose build triggered it.
+            with _without_log_context():
+                logger.warning(
+                    "Every cached TAC is busy; holding more than the tenant limit "
+                    "until some go idle",
+                    size=len(self._entries),
+                    max_tenants=self._max_tenants,
+                )
 
     def _sweep(self) -> None:
         now = _monotonic()
@@ -515,8 +529,11 @@ def create_tac_instance_cache(
             waits.
         sweep_interval_seconds: How often to look for idle TACs.
 
-    Every TAC it builds tags its callback URLs with `accountSid`, and its log
-    records during the build carry `account_sid`.
+    Every TAC it builds tags its callback URLs with `accountSid`. Every log
+    record from the TAC, its clients, channels and providers carries
+    `account_sid`, inside a request or not. The cache logs through the `tac`
+    logger; when that has no handler yet, creating the cache configures it at
+    `TWILIO_LOG_LEVEL` (default `INFO`).
     """
     return TACInstanceCache(
         get_tac_configuration_for_account_sid,

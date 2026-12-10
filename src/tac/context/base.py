@@ -7,7 +7,7 @@ from pydantic import BaseModel, ValidationError
 from pydantic_core.core_schema import ErrorType
 
 from tac import __version__
-from tac.core.logging import get_logger
+from tac.core.logging import _tac_bound_logger
 
 # Built-in pydantic messages come from the schema. Validator-raised ones can repeat the input.
 _SCHEMA_MESSAGE_TYPES = frozenset(get_args(ErrorType)) - {"value_error", "assertion_error"}
@@ -121,7 +121,7 @@ class BaseAPIClient:
         self.region = region
         self._partner_connector: PartnerConnector | None = None
         self._partner_package_version: str | None = None
-        self.logger = get_logger(self.__class__.__name__)
+        self.logger = _tac_bound_logger(self.__class__.__name__)
 
     @staticmethod
     def _build_base_url(product: str, region: str | None) -> str:

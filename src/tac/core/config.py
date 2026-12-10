@@ -320,7 +320,10 @@ class TACConfig(BaseModel):
         default="INFO",
         description=(
             "Logging level (DEBUG, INFO, WARNING, ERROR, CRITICAL). TAC writes to the "
-            "`tac` logger, on stdout, with phone numbers and emails masked.\n\n"
+            "`tac` logger, on stdout, with phone numbers and emails masked. The logger "
+            "is process-wide: only the first TAC sets its level, and only if it has no "
+            "handler yet. A multi-tenant cache or server configures it first, from "
+            "`TWILIO_LOG_LEVEL`, so a tenant's level is ignored.\n\n"
             "- `ERROR`: failed API calls and handlers. A failed API call logs its "
             "method, path (with the conversation or profile ID), status code and "
             "Twilio error code.\n"

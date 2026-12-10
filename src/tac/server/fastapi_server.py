@@ -20,7 +20,7 @@ from tac.channels.base import BaseChannel
 from tac.channels.websocket_protocol import WebSocketDisconnectError
 from tac.core.config import CALL_EVENT_KINDS, TACConfig
 from tac.core.instance_cache import SignatureCheck
-from tac.core.logging import get_logger, log_context
+from tac.core.logging import _configure_tac_logger_once, get_logger, log_context
 from tac.core.tac import TAC
 from tac.models.voice import TwiMLRequest
 from tac.server.config import TACServerConfig
@@ -152,7 +152,8 @@ class TACFastAPIServer:
                 signature; call it before building a TAC. Each TAC must have its
                 channels registered (`TAC.register_channel`).
                 `create_tac_instance_cache` builds one that does both. The server
-                tags each TAC's callback URLs with `accountSid`.
+                tags each TAC's callback URLs with `accountSid`, and its log
+                records with `account_sid` from its first request on.
             voice_websocket_path: Multi-tenant voice WebSocket path, shared by every
                 tenant. Defaults to `TACConfig`'s default.
             voice_action_path: Multi-tenant ConversationRelay action path.
@@ -180,6 +181,8 @@ class TACFastAPIServer:
         if get_tac is not None:
             if not callable(get_tac):
                 raise TypeError("get_tac must be callable.")
+            # Before any TAC is built, so early rejections are formatted and masked.
+            _configure_tac_logger_once()
             if voice_channel is not None or messaging_channels is not None:
                 raise ValueError(
                     "voice_channel and messaging_channels are not taken with get_tac: "
@@ -439,11 +442,11 @@ class TACFastAPIServer:
             result = self.get_tac(account_sid, verify)
             tac = await result if inspect.isawaitable(result) else result
         except Exception as e:
-            logger.error("get_tac failed", account_sid=account_sid, error_type=type(e).__name__)
+            logger.error("TAC lookup failed", account_sid=account_sid, error=str(e), exc_info=True)
             return _UNAVAILABLE
         if tac is not None and tac.config.account_sid != account_sid:
             logger.error(
-                "get_tac returned another account's TAC",
+                "TAC lookup returned another account's TAC",
                 account_sid=account_sid,
                 returned_account_sid=tac.config.account_sid,
             )
@@ -514,17 +517,23 @@ class TACFastAPIServer:
             return JSONResponse(content=_FORBIDDEN_BODY, status_code=403)
         if not signature_ok:
             logger.warning(
-                "Invalid Twilio webhook signature", path=request.url.path, account_sid=account_sid
+                "Invalid Twilio webhook signature",
+                path=request.url.path,
+                account_sid=account_sid,
+                has_signature=bool(request.headers.get("x-twilio-signature")),
             )
             return JSONResponse(content=_FORBIDDEN_BODY, status_code=403)
         assert isinstance(tac, TAC)
         mismatch = self._mismatched_voice_path(tac)
         if mismatch is not None:
             logger.error(
-                f"Tenant TAC's {mismatch} differs from the server's", account_sid=account_sid
+                "Tenant TAC's voice path differs from the server's",
+                account_sid=account_sid,
+                field=mismatch,
             )
             return JSONResponse(content={"error": "Internal server error"}, status_code=500)
         tac._enable_account_sid_in_callback_urls()
+        tac._tag_logs_with_account_sid()
         return tac, account_sid
 
     async def _serve(
@@ -554,9 +563,10 @@ class TACFastAPIServer:
                 await channel.process_webhook(data, token)
             except Exception as e:
                 logger.error(
-                    "Error processing webhook in channel",
-                    channel=channel.get_channel_name(),
-                    error_type=type(e).__name__,
+                    "Webhook processing error",
+                    channel=channel.get_channel_name().lower(),
+                    error=str(e),
+                    exc_info=True,
                 )
             finally:
                 release()
@@ -613,7 +623,9 @@ class TACFastAPIServer:
             return await self._serve(request, handle)
 
         def form_route(
-            path: str, pick: Callable[[VoiceChannel], Callable[[dict[str, str]], Awaitable[None]]]
+            path: str,
+            error_message: str,
+            pick: Callable[[VoiceChannel], Callable[[dict[str, str]], Awaitable[None]]],
         ) -> None:
             async def route(request: Request) -> Response:
                 async def handle(tac: TAC) -> Response:
@@ -622,8 +634,8 @@ class TACFastAPIServer:
                         return no_voice()
                     try:
                         await pick(vc)(await form_dict(request))
-                    except Exception:
-                        logger.error("Failed to process voice callback", exc_info=True)
+                    except Exception as e:
+                        logger.error(error_message, error=str(e), exc_info=True)
                         return Response(content="", media_type="text/plain", status_code=400)
                     return Response(content="", media_type="text/plain", status_code=200)
 
@@ -631,11 +643,21 @@ class TACFastAPIServer:
 
             app.add_api_route(path, route, methods=["POST"])
 
-        form_route(paths["voice_action_path"], lambda vc: vc.handle_twilio_provider_callback)
+        form_route(
+            paths["voice_action_path"],
+            "ConversationRelay callback error",
+            lambda vc: vc.handle_twilio_provider_callback,
+        )
         base = paths["voice_call_event_path"].rstrip("/")
-        form_route(f"{base}/status", lambda vc: vc.handle_call_status_event)
-        form_route(f"{base}/amd", lambda vc: vc.handle_amd_event)
-        form_route(f"{base}/recording", lambda vc: vc.handle_recording_event)
+        form_route(
+            f"{base}/status", "Call status callback error", lambda vc: vc.handle_call_status_event
+        )
+        form_route(f"{base}/amd", "Call amd callback error", lambda vc: vc.handle_amd_event)
+        form_route(
+            f"{base}/recording",
+            "Call recording callback error",
+            lambda vc: vc.handle_recording_event,
+        )
 
         @app.websocket(paths["voice_websocket_path"])
         async def websocket_endpoint(websocket: WebSocket) -> None:
@@ -679,7 +701,9 @@ class TACFastAPIServer:
                 return
             if tac is None or not verify(cast(TAC, tac).config.auth_token):
                 logger.warning(
-                    "WebSocket connection rejected: invalid signature", account_sid=account_sid
+                    "WebSocket connection rejected: invalid Twilio signature",
+                    account_sid=account_sid,
+                    has_signature=True,
                 )
                 await websocket.close(code=1008, reason="Invalid signature")
                 return
@@ -695,6 +719,7 @@ class TACFastAPIServer:
                 await websocket.close(code=1011, reason="Voice channel not available")
                 return
             tac._enable_account_sid_in_callback_urls()
+            tac._tag_logs_with_account_sid()
 
             release = tac.track_activity()
             try:

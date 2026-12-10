@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field
 
 from tac.channels.websocket_protocol import WebSocketProtocol
 from tac.core.config import CallEventKind, TACConfig
-from tac.core.logging import get_logger
+from tac.core.logging import _tac_bound_logger
 from tac.models.memory import MemoryMode
 from tac.models.outbound import InitiateVoiceConversationOptions, InitiateVoiceConversationResult
 from tac.models.voice import TwiMLRequest, VoiceTwiMLOptions
@@ -40,7 +40,7 @@ class VoiceProvider:
 
     def __init__(self, channel: VoiceChannel) -> None:
         self.channel = channel
-        self.logger = get_logger(self.__class__.__module__)
+        self.logger = _tac_bound_logger(self.__class__.__module__, channel.tac._log_fields)
 
     @property
     def channel_name(self) -> str:
