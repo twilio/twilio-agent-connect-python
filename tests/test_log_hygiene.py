@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
 import pytest
+from pydantic import BaseModel, ValidationError, field_validator
 
 from tac import TAC, TACConfig
 from tac.channels.base import BaseChannel
@@ -33,6 +34,8 @@ from tac.tools.handoff import create_studio_handoff_tool
 
 # Not phone- or email-shaped, so the log scrubber can't hide a leak.
 SECRET = "end-user-secret-text"
+PHONE = "+15558675309"
+KEY = "end_user_secret_key"
 RESPONSE_SECRET = "response-secret-text"
 
 
@@ -295,6 +298,28 @@ def test_dropped_recall_item_logs_no_content(records: list[logging.LogRecord]) -
     assert response.observations == []
     assert "Dropping invalid Conversation Memory ObservationInfo" in _logged(records)
     assert SECRET not in _logged(records)
+
+
+class _EchoingModel(BaseModel):
+    numbers: dict[str, int]
+    caller: str
+
+    @field_validator("caller")
+    @classmethod
+    def _reject(cls, value: str) -> str:
+        raise ValueError(f"unknown caller {value}")
+
+
+def test_validation_description_leaves_out_validator_messages_and_dict_keys() -> None:
+    with pytest.raises(ValidationError) as excinfo:
+        _EchoingModel.model_validate({"numbers": {PHONE: SECRET, KEY: SECRET}, "caller": SECRET})
+
+    description = describe_error(excinfo.value)
+    assert SECRET not in description
+    assert PHONE not in description
+    assert KEY not in description
+    assert "numbers.*: Input should be a valid integer" in description
+    assert "caller: value_error" in description
 
 
 @pytest.mark.parametrize("code", [SECRET, {"detail": SECRET}, True])
