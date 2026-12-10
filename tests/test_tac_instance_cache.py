@@ -2,6 +2,7 @@
 
 import asyncio
 import logging
+import math
 import threading
 from collections.abc import Callable, Iterator
 from typing import Any
@@ -11,9 +12,11 @@ import httpx
 import pytest
 
 from tac import TAC, TACConfig
+from tac.channels.voice import VoiceChannel
 from tac.core.instance_cache import (
     TACConfigurationResult,
     TACInstanceCache,
+    TACInstanceCacheWarmFailure,
     create_tac_instance_cache,
 )
 from tac.core.logging import _log_context
@@ -34,6 +37,10 @@ def base_config(**overrides: object) -> dict[str, Any]:
     }
     config.update(overrides)
     return config
+
+
+def wrapped(config: Any) -> TACConfigurationResult[None]:
+    return TACConfigurationResult(config=config)
 
 
 class FakeClock:
@@ -105,6 +112,10 @@ def make_cache(
     return cache, tenants, configured
 
 
+def register_voice(tac: TAC, sid: str, ctx: object) -> None:
+    tac.register_channel(VoiceChannel(tac))
+
+
 async def get(cache: TACInstanceCache[Any], sid: str) -> TAC:
     tac = await cache.get_tac(sid)
     assert tac is not None
@@ -158,14 +169,41 @@ class TestBuilding:
         await cache.shutdown()
 
     @pytest.mark.asyncio
-    async def test_accepts_a_bare_config_with_no_context(self, clock: Any) -> None:
+    async def test_accepts_a_result_with_no_context(self, clock: Any) -> None:
         contexts: list[object] = []
         cache = create_tac_instance_cache(
-            get_tac_configuration_for_account_sid=lambda sid: base_config(),
+            get_tac_configuration_for_account_sid=lambda sid: wrapped(base_config()),
             configure_tac_instance=lambda tac, sid, ctx: contexts.append(ctx),
         )
         await get(cache, SID_A)
         assert contexts == [None]
+        await cache.shutdown()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "result",
+        [
+            base_config(),
+            TACConfig(account_sid=SID_A, **base_config()),
+            False,
+            0,
+            "",
+            TACConfigurationResult(config="not a config"),
+        ],
+        ids=["mapping", "tac-config", "false", "zero", "empty-string", "wrapper-bad-config"],
+    )
+    async def test_rejects_a_bare_config(self, clock: Any, result: Any) -> None:
+        cache = create_tac_instance_cache(
+            get_tac_configuration_for_account_sid=lambda sid: result,
+            configure_tac_instance=lambda tac, sid, ctx: None,
+        )
+        with pytest.raises(TypeError) as raised:
+            await cache.get_tac(SID_A)
+        assert str(raised.value) == (
+            "Tenant resolver must return a result with a config, "
+            "or nothing for an account that is not a tenant"
+        )
+        assert cache.size == 0
         await cache.shutdown()
 
     @pytest.mark.asyncio
@@ -190,18 +228,23 @@ class TestBuilding:
     @pytest.mark.asyncio
     async def test_rejects_a_config_that_names_another_account(self, clock: Any) -> None:
         cache = create_tac_instance_cache(
-            get_tac_configuration_for_account_sid=lambda sid: base_config(account_sid=SID_B),
+            get_tac_configuration_for_account_sid=lambda sid: wrapped(
+                base_config(account_sid=SID_B)
+            ),
             configure_tac_instance=lambda tac, sid, ctx: None,
         )
-        with pytest.raises(ValueError, match="another account"):
+        with pytest.raises(ValueError) as raised:
             await cache.get_tac(SID_A)
+        assert str(raised.value) == (
+            f"Tenant resolver returned a config for {SID_B} when asked for {SID_A}"
+        )
         assert cache.size == 0
         await cache.shutdown()
 
     @pytest.mark.asyncio
     async def test_rejects_an_invalid_config(self, clock: Any) -> None:
         cache = create_tac_instance_cache(
-            get_tac_configuration_for_account_sid=lambda sid: {"auth_token": "only"},
+            get_tac_configuration_for_account_sid=lambda sid: wrapped({"auth_token": "only"}),
             configure_tac_instance=lambda tac, sid, ctx: None,
         )
         with pytest.raises(ValueError, match="Invalid configuration"):
@@ -211,7 +254,7 @@ class TestBuilding:
     @pytest.mark.asyncio
     async def test_invalid_config_error_leaves_out_the_config_values(self, clock: Any) -> None:
         cache = create_tac_instance_cache(
-            get_tac_configuration_for_account_sid=lambda sid: {"auth_token": "token-a"},
+            get_tac_configuration_for_account_sid=lambda sid: wrapped({"auth_token": "token-a"}),
             configure_tac_instance=lambda tac, sid, ctx: None,
         )
         with pytest.raises(ValueError, match="Invalid configuration") as raised:
@@ -251,7 +294,7 @@ class TestBuilding:
     async def test_tags_log_records_during_the_build_with_the_account_sid(self, clock: Any) -> None:
         seen: list[dict[str, object]] = []
         cache = create_tac_instance_cache(
-            get_tac_configuration_for_account_sid=lambda sid: base_config(),
+            get_tac_configuration_for_account_sid=lambda sid: wrapped(base_config()),
             configure_tac_instance=lambda tac, sid, ctx: seen.append(_log_context.get()),
         )
         await get(cache, SID_A)
@@ -345,12 +388,12 @@ class TestCaching:
         """A resolver whose nth call waits on the nth gate."""
         calls = 0
 
-        async def resolve(account_sid: str) -> dict[str, Any]:
+        async def resolve(account_sid: str) -> TACConfigurationResult[None]:
             nonlocal calls
             gate = gates[calls]
             calls += 1
             await gate.wait()
-            return base_config()
+            return wrapped(base_config())
 
         return resolve
 
@@ -555,7 +598,9 @@ class TestUnknownAccounts:
 class TestBuildFailures:
     @pytest.mark.asyncio
     async def test_raises_and_backs_off_before_retrying(self, clock: Any) -> None:
-        cache, tenants, _ = make_cache(build_retry_backoff_seconds=(1, 60))
+        cache, tenants, _ = make_cache(
+            build_retry_initial_backoff_seconds=1, build_retry_max_backoff_seconds=60
+        )
         tenants.fail[SID_A] = RuntimeError("db down")
         with pytest.raises(RuntimeError, match="db down"):
             await cache.get_tac(SID_A)
@@ -569,7 +614,9 @@ class TestBuildFailures:
 
     @pytest.mark.asyncio
     async def test_the_backoff_error_names_the_account_and_the_wait_in_ms(self, clock: Any) -> None:
-        cache, tenants, _ = make_cache(build_retry_backoff_seconds=(1, 60))
+        cache, tenants, _ = make_cache(
+            build_retry_initial_backoff_seconds=1, build_retry_max_backoff_seconds=60
+        )
         tenants.fail[SID_A] = RuntimeError("db down")
         with pytest.raises(RuntimeError):
             await cache.get_tac(SID_A)
@@ -583,7 +630,9 @@ class TestBuildFailures:
 
     @pytest.mark.asyncio
     async def test_logs_a_failed_build_with_its_error_message_and_wait_ms(self, clock: Any) -> None:
-        cache, tenants, _ = make_cache(build_retry_backoff_seconds=(2, 60))
+        cache, tenants, _ = make_cache(
+            build_retry_initial_backoff_seconds=2, build_retry_max_backoff_seconds=60
+        )
         tenants.fail[SID_A] = RuntimeError("lookup failed for person@example.com")
         with _capture_tac_logs() as records, pytest.raises(RuntimeError):
             await cache.get_tac(SID_A)
@@ -615,7 +664,9 @@ class TestBuildFailures:
 
     @pytest.mark.asyncio
     async def test_doubles_the_backoff_up_to_the_max(self, clock: Any) -> None:
-        cache, tenants, _ = make_cache(build_retry_backoff_seconds=(1, 4))
+        cache, tenants, _ = make_cache(
+            build_retry_initial_backoff_seconds=1, build_retry_max_backoff_seconds=4
+        )
         tenants.fail[SID_A] = RuntimeError("down")
         with pytest.raises(RuntimeError, match="down"):
             await cache.get_tac(SID_A)
@@ -638,7 +689,9 @@ class TestBuildFailures:
         self, clock: Any, monkeypatch: pytest.MonkeyPatch
     ) -> None:
         monkeypatch.setattr("tac.core.instance_cache._random", lambda: 0.0)
-        cache, tenants, _ = make_cache(build_retry_backoff_seconds=(1, 60))
+        cache, tenants, _ = make_cache(
+            build_retry_initial_backoff_seconds=1, build_retry_max_backoff_seconds=60
+        )
         tenants.fail[SID_A] = RuntimeError("down")
         with pytest.raises(RuntimeError, match="down"):
             await cache.get_tac(SID_A)
@@ -653,7 +706,9 @@ class TestBuildFailures:
 
     @pytest.mark.asyncio
     async def test_resets_the_backoff_after_a_successful_build(self, clock: Any) -> None:
-        cache, tenants, _ = make_cache(build_retry_backoff_seconds=(1, 60))
+        cache, tenants, _ = make_cache(
+            build_retry_initial_backoff_seconds=1, build_retry_max_backoff_seconds=60
+        )
         tenants.fail[SID_A] = RuntimeError("down")
         with pytest.raises(RuntimeError):
             await cache.get_tac(SID_A)
@@ -703,6 +758,135 @@ class TestBuildFailures:
         )
         assert all(isinstance(r, RuntimeError) and "down" in str(r) for r in results)
         assert tenants.calls == [SID_A]
+        await cache.shutdown()
+
+    @pytest.mark.asyncio
+    async def test_forgets_a_failure_one_backoff_period_after_its_retry_time(
+        self, clock: Any
+    ) -> None:
+        cache, tenants, _ = make_cache(
+            build_retry_initial_backoff_seconds=1, build_retry_max_backoff_seconds=60
+        )
+        tenants.fail[SID_A] = RuntimeError("down")
+        with pytest.raises(RuntimeError, match="down"):
+            await cache.get_tac(SID_A)
+        clock.advance(2)  # retry at 1 s, forgotten at 1 s + 1 s
+        cache._sweep()
+        with pytest.raises(RuntimeError, match="down"):
+            await cache.get_tac(SID_A)
+        clock.advance(1)  # the initial 1 s again, not 2 s
+        del tenants.fail[SID_A]
+        assert await cache.get_tac(SID_A) is not None
+        await cache.shutdown()
+
+    @pytest.mark.asyncio
+    async def test_forgets_a_failure_when_the_account_turns_out_not_to_be_a_tenant(
+        self, clock: Any
+    ) -> None:
+        cache, tenants, _ = make_cache(
+            unknown_account_ttl_seconds=0,
+            build_retry_initial_backoff_seconds=1,
+            build_retry_max_backoff_seconds=60,
+        )
+        tenants.fail[SID_A] = RuntimeError("down")
+        with pytest.raises(RuntimeError, match="down"):
+            await cache.get_tac(SID_A)
+        clock.advance(1)
+        del tenants.fail[SID_A]
+        config = tenants.table.pop(SID_A)
+        assert await cache.get_tac(SID_A) is None
+        tenants.table[SID_A] = config
+        tenants.fail[SID_A] = RuntimeError("down again")
+        with pytest.raises(RuntimeError, match="down again"):
+            await cache.get_tac(SID_A)
+        clock.advance(1)  # the initial wait, not a doubled one
+        del tenants.fail[SID_A]
+        assert await cache.get_tac(SID_A) is not None
+        await cache.shutdown()
+
+    @pytest.mark.asyncio
+    async def test_a_forged_request_for_an_invalid_config_builds_nothing_and_does_not_back_off(
+        self, clock: Any
+    ) -> None:
+        tenants = Tenants()
+        tenants.table[SID_A] = {"auth_token": "token-a"}
+        cache, _, configured = make_cache(tenants)
+        with _capture_tac_logs() as records:
+            assert await cache.get_tac(SID_A, lambda token: False) is None
+        assert "TAC build failed" not in [r.getMessage() for r in records]
+        assert configured.calls == []
+        with pytest.raises(ValueError, match="Invalid configuration"):
+            await cache.get_tac(SID_A)
+        await cache.shutdown()
+
+    @pytest.mark.asyncio
+    async def test_a_verified_request_for_an_invalid_config_fails_the_build_and_backs_off(
+        self, clock: Any
+    ) -> None:
+        tenants = Tenants()
+        tenants.table[SID_A] = {"auth_token": "token-a"}
+        cache, _, _ = make_cache(tenants)
+        with _capture_tac_logs() as records, pytest.raises(ValueError, match="Invalid config"):
+            await cache.get_tac(SID_A, lambda token: token == "token-a")
+        assert "TAC build failed" in [r.getMessage() for r in records]
+        with pytest.raises(RuntimeError, match="backing off"):
+            await cache.get_tac(SID_A, lambda token: token == "token-a")
+        await cache.shutdown()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("token", [None, 123], ids=["missing", "not-a-string"])
+    async def test_a_checked_request_with_no_string_auth_token_is_not_verified(
+        self, clock: Any, token: Any
+    ) -> None:
+        tenants = Tenants()
+        del tenants.table[SID_A]["auth_token"]
+        if token is not None:
+            tenants.table[SID_A]["auth_token"] = token
+        cache, _, configured = make_cache(tenants)
+        checked: list[object] = []
+        assert await cache.get_tac(SID_A, lambda t: checked.append(t) or True) is None
+        assert checked == []
+        assert configured.calls == []
+        assert cache.size == 0
+        await cache.shutdown()
+
+    @pytest.mark.asyncio
+    async def test_max_backoff_alone_lowers_the_initial_backoff(self, clock: Any) -> None:
+        cache, tenants, _ = make_cache(build_retry_max_backoff_seconds=0.5)
+        tenants.fail[SID_A] = RuntimeError("down")
+        with pytest.raises(RuntimeError, match="down"):
+            await cache.get_tac(SID_A)
+        clock.advance(0.25)
+        with pytest.raises(RuntimeError, match="backing off"):
+            await cache.get_tac(SID_A)
+        clock.advance(0.25)
+        with pytest.raises(RuntimeError, match="down"):
+            await cache.get_tac(SID_A)
+        clock.advance(0.5)  # still 0.5 s: the max
+        del tenants.fail[SID_A]
+        assert await cache.get_tac(SID_A) is not None
+        await cache.shutdown()
+
+    @pytest.mark.asyncio
+    async def test_initial_backoff_alone_above_the_default_max_raises_the_max(
+        self, clock: Any
+    ) -> None:
+        cache, tenants, _ = make_cache(build_retry_initial_backoff_seconds=120)
+        tenants.fail[SID_A] = RuntimeError("down")
+        with pytest.raises(RuntimeError, match="down"):
+            await cache.get_tac(SID_A)
+        clock.advance(119)
+        with pytest.raises(RuntimeError, match="backing off"):
+            await cache.get_tac(SID_A)
+        clock.advance(1)
+        with pytest.raises(RuntimeError, match="down"):
+            await cache.get_tac(SID_A)
+        clock.advance(119)  # stays at 120 s: the max rose to the initial
+        with pytest.raises(RuntimeError, match="backing off"):
+            await cache.get_tac(SID_A)
+        clock.advance(1)
+        del tenants.fail[SID_A]
+        assert await cache.get_tac(SID_A) is not None
         await cache.shutdown()
 
     @pytest.mark.asyncio
@@ -820,6 +1004,62 @@ class TestMaxTenants:
         assert await get(cache, SID_B) is not b
 
     @pytest.mark.asyncio
+    async def test_breaks_ties_by_insertion_order(self, clock: Any) -> None:
+        cache, _, _ = make_cache(max_tenants=2)
+        b = await get(cache, SID_B)
+        a = await get(cache, SID_A)
+        await get(cache, SID_C)
+        assert cache.size == 2
+        assert await get(cache, SID_A) is a
+        assert await get(cache, SID_B) is not b
+        await cache.shutdown()
+
+    @pytest.mark.asyncio
+    async def test_claims_a_new_tac_even_when_its_request_was_cancelled(self, clock: Any) -> None:
+        gate = asyncio.Event()
+
+        async def configure(tac: TAC, sid: str, ctx: object) -> None:
+            if sid == SID_A:
+                await gate.wait()
+
+        cache, _, _ = make_cache(configure=configure, max_tenants=1)
+        request = asyncio.create_task(cache.get_tac(SID_A))
+        while SID_A not in cache._slots or cache._slots[SID_A].build is None:
+            await asyncio.sleep(0)
+        request.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await request
+        gate.set()
+        while SID_A not in cache._entries:
+            await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        clock.advance(1)
+        await get(cache, SID_B)
+        assert cache.size == 1
+        assert SID_A not in cache._entries
+        await cache.shutdown()
+
+    @pytest.mark.asyncio
+    async def test_claims_a_new_tac_when_its_request_is_cancelled_as_the_build_ends(
+        self, clock: Any
+    ) -> None:
+        cache, _, _ = make_cache(max_tenants=1)
+        request = asyncio.create_task(cache.get_tac(SID_A))
+        while SID_A not in cache._slots or cache._slots[SID_A].build is None:
+            await asyncio.sleep(0)
+        build = cache._slots[SID_A].build
+        assert build is not None
+        build.add_done_callback(lambda _: request.cancel())
+        with pytest.raises(asyncio.CancelledError):
+            await request
+        await asyncio.sleep(0)
+        clock.advance(1)
+        await get(cache, SID_B)
+        assert cache.size == 1
+        assert SID_A not in cache._entries
+        await cache.shutdown()
+
+    @pytest.mark.asyncio
     async def test_never_evicts_the_tac_it_just_built(self, clock: Any) -> None:
         cache, _, _ = make_cache(max_tenants=1)
         await get(cache, SID_A)
@@ -879,11 +1119,26 @@ class TestIdleEviction:
                 raise RuntimeError("boom")
             real_sweep()
 
-        with patch.object(cache, "_sweep", flaky_sweep):
+        with _capture_tac_logs() as records, patch.object(cache, "_sweep", flaky_sweep):
             clock.advance(61)
             await asyncio.sleep(0.05)
         assert calls >= 2
         assert cache.size == 0
+        failed: Any = next(
+            r for r in records if r.getMessage() == "TAC instance cache sweep failed"
+        )
+        assert failed.error == "boom"
+        assert "boom" in failed.exc_text
+        await cache.shutdown()
+
+    @pytest.mark.asyncio
+    async def test_an_evicted_tac_keeps_its_channels(self, clock: Any) -> None:
+        cache, _, _ = make_cache(configure=register_voice, idle_timeout_seconds=10)
+        a = await get(cache, SID_A)
+        clock.advance(10)
+        cache._sweep()
+        assert cache.size == 0
+        assert a.get_channel("voice") is not None
         await cache.shutdown()
 
     @pytest.mark.asyncio
@@ -939,7 +1194,9 @@ class TestIdleEviction:
     @pytest.mark.asyncio
     async def test_prunes_expired_unknown_and_failure_entries(self, clock: Any) -> None:
         cache, tenants, _ = make_cache(
-            unknown_account_ttl_seconds=60, build_retry_backoff_seconds=(1, 4)
+            unknown_account_ttl_seconds=60,
+            build_retry_initial_backoff_seconds=1,
+            build_retry_max_backoff_seconds=4,
         )
         await cache.get_tac(SID_UNKNOWN)
         tenants.fail[SID_A] = RuntimeError("down")
@@ -1022,6 +1279,33 @@ class TestInvalidate:
         await cache.shutdown()
 
     @pytest.mark.asyncio
+    async def test_invalidate_leaves_a_held_tac_working(self, clock: Any) -> None:
+        cache, _, _ = make_cache(configure=register_voice)
+        old = await get(cache, SID_A)
+        release = old.track_activity()
+        cache.invalidate(SID_A)
+        assert cache.size == 0
+        assert old.get_channel("voice") is not None
+        release()
+        assert old.get_channel("voice") is not None
+        await cache.shutdown()
+
+    @pytest.mark.asyncio
+    async def test_does_not_log_not_a_tenant_for_a_lookup_superseded_by_invalidate(
+        self, clock: Any
+    ) -> None:
+        cache, tenants, _ = make_cache()
+        tenants.gate = asyncio.Event()
+        with _capture_tac_logs() as records:
+            lookup = asyncio.create_task(cache.get_tac(SID_UNKNOWN))
+            await asyncio.sleep(0)
+            cache.invalidate(SID_UNKNOWN)
+            tenants.gate.set()
+            assert await lookup is None
+        assert "Account is not a tenant" not in [r.getMessage() for r in records]
+        await cache.shutdown()
+
+    @pytest.mark.asyncio
     async def test_is_a_no_op_for_an_account_with_nothing_cached(self, clock: Any) -> None:
         cache, _, _ = make_cache()
         cache.invalidate(SID_A)
@@ -1041,8 +1325,34 @@ class TestWarm:
         result = await cache.warm([SID_A, SID_B, SID_C, SID_UNKNOWN])
         assert result.ready == [SID_A, SID_B]
         assert result.unknown == [SID_UNKNOWN]
-        assert result.failed == [(SID_C, error)]
+        assert result.failed == [TACInstanceCacheWarmFailure(account_sid=SID_C, error=error)]
         assert cache.size == 2
+        await cache.shutdown()
+
+    @pytest.mark.asyncio
+    async def test_reports_in_input_order_even_when_a_later_tenant_finishes_first(
+        self, clock: Any
+    ) -> None:
+        gate = asyncio.Event()
+        tenants = Tenants()
+        resolve = tenants.resolve
+
+        async def gated(sid: str) -> TACConfigurationResult[str] | None:
+            if sid in (SID_A, SID_C):
+                await gate.wait()
+            return await resolve(sid)
+
+        tenants.resolve = gated  # type: ignore[method-assign]
+        tenants.fail[SID_C] = RuntimeError("down")
+        tenants.fail[SID_UNKNOWN] = RuntimeError("down")
+        cache, _, _ = make_cache(tenants)
+        warming = asyncio.create_task(cache.warm([SID_A, SID_B, SID_C, SID_UNKNOWN]))
+        for _ in range(20):
+            await asyncio.sleep(0)
+        gate.set()
+        result = await warming
+        assert result.ready == [SID_A, SID_B]
+        assert [f.account_sid for f in result.failed] == [SID_C, SID_UNKNOWN]
         await cache.shutdown()
 
     @pytest.mark.asyncio
@@ -1100,35 +1410,97 @@ class TestShutdown:
         await cache.shutdown()
         await cache.shutdown()
 
+    @pytest.mark.asyncio
+    async def test_flushes_analytics_once(self, clock: Any) -> None:
+        cache, _, _ = make_cache()
+        with patch("tac.core.instance_cache.shutdown_analytics") as flush:
+            await cache.shutdown()
+            await cache.shutdown()
+        flush.assert_called_once_with()
+
+    @pytest.mark.asyncio
+    async def test_forgets_every_tac_and_leaves_a_held_one_working(self, clock: Any) -> None:
+        cache, _, _ = make_cache(configure=register_voice)
+        a = await get(cache, SID_A)
+        await cache.shutdown()
+        assert cache.size == 0
+        assert a.get_channel("voice") is not None
+
 
 # --------------------------------------------------------------------------- options
 
 
 class TestOptions:
     @pytest.mark.parametrize(
-        "options",
+        ("options", "message"),
         [
-            {"max_tenants": 0},
-            {"idle_timeout_seconds": 0},
-            {"unknown_account_ttl_seconds": -1},
-            {"sweep_interval_seconds": 0},
-            {"build_retry_backoff_seconds": (0, 60)},
-            {"build_retry_backoff_seconds": (10, 5)},
+            ({"max_tenants": 0}, "max_tenants must be an integer of at least 1"),
+            ({"max_tenants": 1.5}, "max_tenants must be an integer of at least 1"),
+            ({"max_tenants": math.nan}, "max_tenants must be an integer of at least 1"),
+            ({"max_tenants": math.inf}, "max_tenants must be an integer of at least 1"),
+            ({"max_tenants": True}, "max_tenants must be an integer of at least 1"),
+            ({"idle_timeout_seconds": 0}, "idle_timeout_seconds must be a positive number"),
+            ({"idle_timeout_seconds": math.nan}, "idle_timeout_seconds must be a positive number"),
+            ({"idle_timeout_seconds": math.inf}, "idle_timeout_seconds must be a positive number"),
+            (
+                {"unknown_account_ttl_seconds": -1},
+                "unknown_account_ttl_seconds must be a non-negative number",
+            ),
+            (
+                {"unknown_account_ttl_seconds": math.nan},
+                "unknown_account_ttl_seconds must be a non-negative number",
+            ),
+            (
+                {"unknown_account_ttl_seconds": math.inf},
+                "unknown_account_ttl_seconds must be a non-negative number",
+            ),
+            *(
+                (
+                    {"sweep_interval_seconds": value},
+                    "sweep_interval_seconds must be a positive number of at most "
+                    "2147483647 milliseconds",
+                )
+                for value in (0, -1, math.nan, math.inf, 2_147_483.648)
+            ),
+            *(
+                ({name: value}, f"{name} must be a positive number")
+                for name in (
+                    "build_retry_initial_backoff_seconds",
+                    "build_retry_max_backoff_seconds",
+                )
+                for value in (0, -1, math.nan, math.inf)
+            ),
+            (
+                {
+                    "build_retry_initial_backoff_seconds": 10,
+                    "build_retry_max_backoff_seconds": 5,
+                },
+                "build_retry_initial_backoff_seconds must not be greater than "
+                "build_retry_max_backoff_seconds",
+            ),
         ],
     )
-    def test_rejects_invalid_limits(self, options: dict[str, Any]) -> None:
-        with pytest.raises(ValueError):
+    def test_rejects_invalid_limits(self, options: dict[str, Any], message: str) -> None:
+        with pytest.raises(ValueError) as raised:
             make_cache(**options)
+        assert str(raised.value) == message
+
+    def test_accepts_an_integral_float_max_tenants_and_the_largest_sweep_interval(self) -> None:
+        cache, _, _ = make_cache(max_tenants=2.0, sweep_interval_seconds=2_147_483.647)
+        assert cache._max_tenants == 2
+        assert isinstance(cache._max_tenants, int)
 
     def test_rejects_a_non_callable_resolver(self) -> None:
-        with pytest.raises(TypeError, match="get_tac_configuration_for_account_sid"):
+        with pytest.raises(
+            TypeError, match="^get_tac_configuration_for_account_sid must be callable$"
+        ):
             create_tac_instance_cache(
                 get_tac_configuration_for_account_sid="nope",  # type: ignore[arg-type]
                 configure_tac_instance=lambda tac, sid, ctx: None,
             )
 
     def test_rejects_a_non_callable_configure_hook(self) -> None:
-        with pytest.raises(TypeError, match="configure_tac_instance"):
+        with pytest.raises(TypeError, match="^configure_tac_instance must be callable$"):
             create_tac_instance_cache(
                 get_tac_configuration_for_account_sid=Tenants().resolve,
                 configure_tac_instance="nope",  # type: ignore[arg-type]

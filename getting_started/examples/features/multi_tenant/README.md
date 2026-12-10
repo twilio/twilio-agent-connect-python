@@ -38,7 +38,7 @@ cp getting_started/examples/features/multi_tenant/tenants.example.json \
 # Edit tenants.json with each account's credentials
 ```
 
-`tenants.json` is gitignored. Each key is an Account SID; `config` is a `TACConfig` without `account_sid`. Leave out `conversation_configuration_id` for a voice-only tenant.
+`tenants.json` is gitignored. Each key is an Account SID; `config` is a `TACConfig` without `account_sid`. Leave out `conversation_configuration_id` for a voice-only tenant. To read tenants from another file, set `TENANTS_FILE` to its path.
 
 Set the shared public domain in `getting_started/examples/.env`:
 

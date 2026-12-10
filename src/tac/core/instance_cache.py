@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import math
 from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from random import random as _random
@@ -13,6 +14,7 @@ from typing import Any, Generic, TypeVar
 from pydantic import ValidationError
 
 from tac.context.base import describe_error, error_log_fields
+from tac.core.analytics import shutdown_analytics
 from tac.core.config import TACConfig
 from tac.core.logging import (
     _configure_tac_logger_once,
@@ -31,6 +33,17 @@ logger = get_logger(__name__)
 # naming a well-formed Account SID can add to.
 _MAX_REMEMBERED_ACCOUNTS = 10_000
 
+_DEFAULT_INITIAL_BACKOFF_SECONDS = 1.0
+_DEFAULT_MAX_BACKOFF_SECONDS = 60.0
+# The TypeScript SDK's sweep timer can't wait longer (setInterval's limit);
+# both SDKs reject the same range.
+_MAX_SWEEP_INTERVAL_SECONDS = 2_147_483.647
+
+_WRONG_RESULT_SHAPE = (
+    "Tenant resolver must return a result with a config, "
+    "or nothing for an account that is not a tenant"
+)
+
 _V = TypeVar("_V")
 
 
@@ -39,6 +52,37 @@ def _remember(memory: dict[str, _V], account_sid: str, value: _V) -> None:
     if len(memory) >= _MAX_REMEMBERED_ACCOUNTS:
         del memory[next(iter(memory))]
     memory[account_sid] = value
+
+
+def _is_number(value: object) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def _positive(name: str, value: object) -> float:
+    if not _is_number(value) or value <= 0:  # type: ignore[operator]
+        raise ValueError(f"{name} must be a positive number")
+    return float(value)  # type: ignore[arg-type]
+
+
+def _resolve_backoff(initial: float | None, maximum: float | None) -> tuple[float, float]:
+    """An unset value moves only to resolve a conflict with the one that was set."""
+    if initial is not None:
+        initial = _positive("build_retry_initial_backoff_seconds", initial)
+    if maximum is not None:
+        maximum = _positive("build_retry_max_backoff_seconds", maximum)
+    if initial is not None and maximum is not None and initial > maximum:
+        raise ValueError(
+            "build_retry_initial_backoff_seconds must not be greater than "
+            "build_retry_max_backoff_seconds"
+        )
+    if initial is None:
+        initial = min(
+            _DEFAULT_INITIAL_BACKOFF_SECONDS,
+            maximum if maximum is not None else _DEFAULT_MAX_BACKOFF_SECONDS,
+        )
+    if maximum is None:
+        maximum = max(_DEFAULT_MAX_BACKOFF_SECONDS, initial)
+    return initial, maximum
 
 
 def _retrieve_exception(task: asyncio.Task[Any]) -> None:
@@ -55,26 +99,34 @@ class TACConfigurationResult(Generic[ContextT]):
         config: The account's `TACConfig`, or a dict of its fields. `account_sid`
             may be left out; the cache fills it in.
         context: Anything `configure_tac_instance` needs to set the TAC up, such
-            as the tenant's record from your database.
+            as the tenant's record from your database. `None` when the result
+            has no context.
     """
 
     config: TACConfig | Mapping[str, Any]
-    context: ContextT
+    context: ContextT | None = None
+
+
+@dataclass(frozen=True)
+class TACInstanceCacheWarmFailure:
+    """An account whose build failed during `TACInstanceCache.warm`."""
+
+    account_sid: str
+    error: BaseException
 
 
 @dataclass
 class TACInstanceCacheWarmResult:
-    """Outcome of `TACInstanceCache.warm`, by Account SID."""
+    """Outcome of `TACInstanceCache.warm`, by Account SID, each list in input order."""
 
     ready: list[str] = field(default_factory=list)
     unknown: list[str] = field(default_factory=list)
-    failed: list[tuple[str, BaseException]] = field(default_factory=list)
+    failed: list[TACInstanceCacheWarmFailure] = field(default_factory=list)
 
 
 ConfigurationResolver = Callable[
     [str],
-    "TACConfigurationResult[ContextT] | TACConfig | Mapping[str, Any] | None"
-    " | Awaitable[TACConfigurationResult[ContextT] | TACConfig | Mapping[str, Any] | None]",
+    "TACConfigurationResult[ContextT] | None | Awaitable[TACConfigurationResult[ContextT] | None]",
 ]
 InstanceConfigurer = Callable[[TAC, str, ContextT], "None | Awaitable[None]"]
 SignatureCheck = Callable[[str], bool]
@@ -84,8 +136,15 @@ SignatureCheck = Callable[[str], bool]
 @dataclass(frozen=True)
 class _Lookup:
     generation: int
-    config: TACConfig
+    # Validated only at build time, after the request's signature check, so a
+    # forged request can't tell a tenant with a broken config from an unknown one.
+    config: TACConfig | Mapping[str, Any]
     context: Any
+
+    def auth_token(self) -> object:
+        if isinstance(self.config, TACConfig):
+            return self.config.auth_token
+        return self.config.get("auth_token")
 
 
 @dataclass(eq=False)
@@ -133,33 +192,40 @@ class TACInstanceCache(Generic[ContextT]):
         max_tenants: int = 500,
         idle_timeout_seconds: float = 30 * 60,
         unknown_account_ttl_seconds: float = 60,
-        build_retry_backoff_seconds: tuple[float, float] = (1, 60),
+        build_retry_initial_backoff_seconds: float | None = None,
+        build_retry_max_backoff_seconds: float | None = None,
         sweep_interval_seconds: float = 60,
     ) -> None:
         if not callable(get_tac_configuration_for_account_sid):
             raise TypeError("get_tac_configuration_for_account_sid must be callable")
         if not callable(configure_tac_instance):
             raise TypeError("configure_tac_instance must be callable")
-        initial_backoff, max_backoff = build_retry_backoff_seconds
-        if max_tenants < 1:
-            raise ValueError("max_tenants must be at least 1")
-        if idle_timeout_seconds <= 0 or sweep_interval_seconds <= 0:
-            raise ValueError("idle_timeout_seconds and sweep_interval_seconds must be positive")
-        if unknown_account_ttl_seconds < 0:
-            raise ValueError("unknown_account_ttl_seconds must not be negative")
-        if initial_backoff <= 0 or max_backoff < initial_backoff:
+        if not _is_number(max_tenants) or max_tenants < 1 or max_tenants != int(max_tenants):
+            raise ValueError("max_tenants must be an integer of at least 1")
+        idle_timeout = _positive("idle_timeout_seconds", idle_timeout_seconds)
+        if not _is_number(unknown_account_ttl_seconds) or unknown_account_ttl_seconds < 0:
+            raise ValueError("unknown_account_ttl_seconds must be a non-negative number")
+        if (
+            not _is_number(sweep_interval_seconds)
+            or sweep_interval_seconds <= 0
+            or sweep_interval_seconds > _MAX_SWEEP_INTERVAL_SECONDS
+        ):
             raise ValueError(
-                "build_retry_backoff_seconds must be (initial, max) with 0 < initial <= max"
+                "sweep_interval_seconds must be a positive number of at most "
+                "2147483647 milliseconds"
             )
+        initial_backoff, max_backoff = _resolve_backoff(
+            build_retry_initial_backoff_seconds, build_retry_max_backoff_seconds
+        )
 
         self._resolve = get_tac_configuration_for_account_sid
         self._configure = configure_tac_instance
-        self._max_tenants = max_tenants
-        self._idle_timeout = idle_timeout_seconds
-        self._unknown_ttl = unknown_account_ttl_seconds
+        self._max_tenants = int(max_tenants)
+        self._idle_timeout = idle_timeout
+        self._unknown_ttl = float(unknown_account_ttl_seconds)
         self._initial_backoff = initial_backoff
         self._max_backoff = max_backoff
-        self._sweep_interval = sweep_interval_seconds
+        self._sweep_interval = float(sweep_interval_seconds)
 
         self._entries: dict[str, _Entry] = {}
         # The current generation's slot per account. Held until its build
@@ -193,6 +259,11 @@ class TACInstanceCache(Generic[ContextT]):
             RuntimeError: While the account is backing off after a failed build,
                 or after `shutdown()`. A resolver failure backs off only a call
                 made without `verify`.
+            TypeError: The resolver returned something other than a
+                `TACConfigurationResult` or `None`.
+            ValueError: The resolver's config names another account, or fails
+                validation. Validation runs in the build, so only a request
+                that passed `verify` (or a call without it) reaches it.
             Exception: Whatever the resolver, `TAC` or `configure_tac_instance`
                 raised, for the request that ran the failed build.
         """
@@ -231,29 +302,36 @@ class TACInstanceCache(Generic[ContextT]):
             if lookup is None:
                 return None
             # Per request, so a forged request can't fail a real one sharing the lookup.
-            if verify is not None and not verify(lookup.config.auth_token):
-                return None
+            if verify is not None:
+                auth_token = lookup.auth_token()
+                if not isinstance(auth_token, str) or not verify(auth_token):
+                    return None
             if slot.build is None:
                 slot.build = self._start_build(account_sid, slot, lookup)
             tac = await asyncio.shield(slot.build)
         finally:
             slot.waiters -= 1
             self._close_if_unused(account_sid, slot)
-        entry = self._entries.get(account_sid)
-        if entry is not None and entry.tac is tac and not entry.claimed:
-            entry.claimed = True
-            # Deferred so the caller can mark the TAC busy first.
-            asyncio.get_running_loop().call_soon(self._enforce_cap)
+            # The last waiter can leave (cancelled) after the build finished
+            # without taking the TAC; nobody else would claim it.
+            build = slot.build
+            if slot.waiters == 0 and build is not None and build.done():
+                self._claim_built(account_sid, build)
+        self._claim(account_sid, tac)
         return tac
 
     async def warm(self, account_sids: Iterable[str]) -> TACInstanceCacheWarmResult:
-        """Build the given accounts' TACs now, so their first requests don't wait."""
+        """Build the given accounts' TACs now, so their first requests don't wait.
+
+        Never raises for a failed build: each lands in `failed`. Every list
+        keeps the order of `account_sids`.
+        """
         sids = list(account_sids)
         results = await asyncio.gather(*(self.get_tac(sid) for sid in sids), return_exceptions=True)
         outcome = TACInstanceCacheWarmResult()
         for sid, result in zip(sids, results, strict=True):
             if isinstance(result, BaseException):
-                outcome.failed.append((sid, result))
+                outcome.failed.append(TACInstanceCacheWarmFailure(account_sid=sid, error=result))
             elif result is None:
                 outcome.unknown.append(sid)
             else:
@@ -261,10 +339,12 @@ class TACInstanceCache(Generic[ContextT]):
         return outcome
 
     def invalidate(self, account_sid: str) -> None:
-        """Drop the account's TAC and anything remembered about it.
+        """Forget the account's TAC and anything remembered about it.
 
         Call after changing a tenant's config. The next request builds a fresh
         TAC; a build already in flight still answers its waiters but isn't cached.
+        The old TAC is only forgotten, not shut down: a request or call still
+        using it, or the app holding it, keeps working.
         """
         self._generations[account_sid] = self._generations.get(account_sid, 0) + 1
         # Requests already waiting keep the old slot and share its build,
@@ -276,7 +356,13 @@ class TACInstanceCache(Generic[ContextT]):
             self._evict(account_sid, "invalidate")
 
     async def shutdown(self) -> None:
-        """Stop the sweep and drop every TAC. `get_tac` raises afterwards."""
+        """Stop the sweep, forget every TAC and flush analytics. `get_tac` raises afterwards.
+
+        It does not end live calls: call it only after the server has stopped
+        and open calls have drained. Calling it again does nothing.
+        """
+        if self._closed:
+            return
         self._closed = True
         sweeper, self._sweeper = self._sweeper, None
         if sweeper is not None:
@@ -286,6 +372,7 @@ class TACInstanceCache(Generic[ContextT]):
         self._slots.clear()
         self._unknown_until.clear()
         self._failures.clear()
+        shutdown_analytics()
 
     def _open_slot(self, account_sid: str) -> _Slot:
         generation = self._generations.get(account_sid, 0)
@@ -314,7 +401,23 @@ class TACInstanceCache(Generic[ContextT]):
         )
         build.add_done_callback(_retrieve_exception)
         build.add_done_callback(lambda done: self._close_slot(account_sid, slot))
+        # Runs before the build's waiters resume, so it claims only when none is left.
+        build.add_done_callback(
+            lambda done: self._claim_built(account_sid, done) if slot.waiters == 0 else None
+        )
         return build
+
+    def _claim_built(self, account_sid: str, build: asyncio.Task[TAC]) -> None:
+        if not build.cancelled() and build.exception() is None:
+            self._claim(account_sid, build.result())
+
+    def _claim(self, account_sid: str, tac: TAC) -> None:
+        """Make a new entry evictable once no request waiting on it can still mark it busy."""
+        entry = self._entries.get(account_sid)
+        if entry is not None and entry.tac is tac and not entry.claimed:
+            entry.claimed = True
+            # Deferred so the caller can mark the TAC busy first.
+            asyncio.get_running_loop().call_soon(self._enforce_cap)
 
     def _close_if_unused(self, account_sid: str, slot: _Slot) -> None:
         """Close a slot no request can still build from: lookup done, no waiters, no build."""
@@ -350,21 +453,27 @@ class TACInstanceCache(Generic[ContextT]):
         if result is None:
             if self._is_current(account_sid, generation):
                 _remember(self._unknown_until, account_sid, _monotonic() + self._unknown_ttl)
+                self._failures.pop(account_sid, None)
                 logger.info("Account is not a tenant")
             return None
 
-        if isinstance(result, TACConfigurationResult):
-            config, context = result.config, result.context
-        else:
-            config, context = result, None
-        return _Lookup(
-            generation=generation, config=self._tenant_config(account_sid, config), context=context
-        )
+        if not isinstance(result, TACConfigurationResult) or not isinstance(
+            result.config, (TACConfig, Mapping)
+        ):
+            raise TypeError(_WRONG_RESULT_SHAPE)
+        config = result.config
+        named = config.account_sid if isinstance(config, TACConfig) else config.get("account_sid")
+        if named is not None and named != account_sid:
+            raise ValueError(
+                f"Tenant resolver returned a config for {named} when asked for {account_sid}"
+            )
+        return _Lookup(generation=generation, config=config, context=result.context)
 
     async def _build(self, account_sid: str, lookup: _Lookup) -> TAC:
+        config = self._tenant_config(account_sid, lookup.config)
         # TAC's constructor fetches the Conversation Orchestrator configuration
         # with a blocking request, so it runs off the event loop.
-        tac = await asyncio.to_thread(TAC, lookup.config.model_copy())
+        tac = await asyncio.to_thread(TAC, config)
         tac._enable_account_sid_in_callback_urls()
 
         configured = self._configure(tac, account_sid, lookup.context)
@@ -382,11 +491,8 @@ class TACInstanceCache(Generic[ContextT]):
 
     @staticmethod
     def _tenant_config(account_sid: str, config: TACConfig | Mapping[str, Any]) -> TACConfig:
-        named = config.account_sid if isinstance(config, TACConfig) else config.get("account_sid")
-        if named is not None and named != account_sid:
-            raise ValueError("Resolver returned a config for another account")
         if isinstance(config, TACConfig):
-            return config
+            return config.model_copy()
         try:
             return TACConfig(**{**config, "account_sid": account_sid})
         except ValidationError as e:
@@ -424,14 +530,16 @@ class TACInstanceCache(Generic[ContextT]):
         if excess <= 0:
             self._warned_all_busy = False
             return
+        # Stable sort: ties keep insertion order, as in the TypeScript SDK.
         idle = sorted(
             (
-                (entry.last_active_at(), sid)
+                sid
                 for sid, entry in self._entries.items()
                 if sid != protected and entry.claimed and entry.tac.is_idle()
             ),
+            key=lambda sid: self._entries[sid].last_active_at(),
         )
-        for _, sid in idle[:excess]:
+        for sid in idle[:excess]:
             self._evict(sid, "max_tenants")
         if len(self._entries) <= self._max_tenants:
             self._warned_all_busy = False
@@ -456,7 +564,7 @@ class TACInstanceCache(Generic[ContextT]):
             if now >= until:
                 del self._unknown_until[sid]
         for sid, failure in list(self._failures.items()):
-            # Kept for one more backoff period so the next failure doubles it.
+            # Kept for one more backoff period so a failure soon after doubles it.
             if now >= failure.retry_at + failure.backoff:
                 del self._failures[sid]
 
@@ -469,8 +577,8 @@ class TACInstanceCache(Generic[ContextT]):
             await asyncio.sleep(self._sweep_interval)
             try:
                 self._sweep()
-            except Exception:
-                logger.error("TAC instance cache sweep failed", exc_info=True)
+            except Exception as e:
+                logger.error("TAC instance cache sweep failed", **error_log_fields(e))
 
 
 def create_tac_instance_cache(
@@ -480,7 +588,8 @@ def create_tac_instance_cache(
     max_tenants: int = 500,
     idle_timeout_seconds: float = 30 * 60,
     unknown_account_ttl_seconds: float = 60,
-    build_retry_backoff_seconds: tuple[float, float] = (1, 60),
+    build_retry_initial_backoff_seconds: float | None = None,
+    build_retry_max_backoff_seconds: float | None = None,
     sweep_interval_seconds: float = 60,
 ) -> TACInstanceCache[ContextT]:
     """Create a cache that builds one TAC per Twilio account, on demand.
@@ -510,11 +619,13 @@ def create_tac_instance_cache(
 
     Args:
         get_tac_configuration_for_account_sid: Looks up an account. Returns a
-            `TACConfigurationResult`, or a bare config when there's no context,
-            or `None` for an account that isn't a tenant. May be async.
+            `TACConfigurationResult`, or `None` for an account that isn't a
+            tenant; anything else raises `TypeError`. An account it reports as
+            unknown loses any failure backoff. Its config is validated when the
+            TAC is built, after the request's signature check. May be async.
         configure_tac_instance: Sets up a new TAC: registers its channels and
             callbacks. Called with the TAC, the Account SID and the resolver's
-            `context` (`None` for a bare config). May be async.
+            `context` (`None` when the result has no context). May be async.
         max_tenants: How many TACs to keep. Above it, the least recently used
             idle TAC is evicted. A busy TAC is never evicted, so the cache can
             run over while every TAC is busy. About 7 KB per voice-only TAC
@@ -523,12 +634,23 @@ def create_tac_instance_cache(
             request or voice call in progress.
         unknown_account_ttl_seconds: How long to remember that an account
             isn't a tenant, so repeated requests for it don't reach the resolver.
-        build_retry_backoff_seconds: `(initial, max)` wait before retrying an
-            account whose build failed, doubling on each failure. Each wait is
-            randomly shortened by up to half, so tenants that failed together
-            don't all retry at once. Requests for the account raise while it
-            waits.
-        sweep_interval_seconds: How often to look for idle TACs.
+        build_retry_initial_backoff_seconds: Wait before retrying an account
+            whose build failed (default 1). It doubles on each further failure,
+            up to `build_retry_max_backoff_seconds` (default 60). Left unset,
+            either one moves only to resolve a conflict with the other: the
+            initial drops to the max, the max rises to the initial. Each wait
+            is randomly shortened by up to half, so tenants that failed
+            together don't all retry at once. Requests for the account raise
+            while it waits; cached TACs are unaffected. A failure is forgotten
+            at the first sweep after it has been quiet for one backoff period
+            past its retry time, and a successful build resets it.
+        build_retry_max_backoff_seconds: See `build_retry_initial_backoff_seconds`.
+        sweep_interval_seconds: How often to look for idle TACs, at most
+            2,147,483.647 seconds.
+
+    An evicted or invalidated TAC is only forgotten, not shut down: a TAC the
+    app still holds keeps working. `shutdown()` does not end live calls, so
+    call it only after the server has stopped and open calls have drained.
 
     Every TAC it builds tags its callback URLs with `accountSid`. Every log
     record from the TAC, its clients, channels and providers carries
@@ -542,6 +664,7 @@ def create_tac_instance_cache(
         max_tenants=max_tenants,
         idle_timeout_seconds=idle_timeout_seconds,
         unknown_account_ttl_seconds=unknown_account_ttl_seconds,
-        build_retry_backoff_seconds=build_retry_backoff_seconds,
+        build_retry_initial_backoff_seconds=build_retry_initial_backoff_seconds,
+        build_retry_max_backoff_seconds=build_retry_max_backoff_seconds,
         sweep_interval_seconds=sweep_interval_seconds,
     )

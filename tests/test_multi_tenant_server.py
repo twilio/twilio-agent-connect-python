@@ -943,7 +943,7 @@ class TestWithInstanceCache:
 
         cache = create_tac_instance_cache(
             get_tac_configuration_for_account_sid=lambda sid: (
-                tenant_config(sid) if sid in TOKENS else None
+                TACConfigurationResult(config=tenant_config(sid)) if sid in TOKENS else None
             ),
             configure_tac_instance=configure,
         )
@@ -963,6 +963,48 @@ class TestWithInstanceCache:
             signed = await post_form(server, "/twiml", call_params(SID_A), TOKEN_A)
             assert signed.status_code == 200
             assert built == [SID_A]
+        finally:
+            await cache.shutdown()
+
+    @pytest.mark.asyncio
+    async def test_a_forged_request_for_a_tenant_with_an_invalid_config_gets_403(self) -> None:
+        cache = create_tac_instance_cache(
+            get_tac_configuration_for_account_sid=lambda sid: TACConfigurationResult(
+                config={"auth_token": TOKEN_A}
+            ),
+            configure_tac_instance=lambda tac, sid, ctx: None,
+        )
+        server = TACFastAPIServer(get_tac=cache.get_tac, config=TACServerConfig())
+        try:
+            forged = await post_form(server, "/twiml", call_params(SID_A), TOKEN_B)
+            assert forged.status_code == 403
+            assert cache.size == 0
+        finally:
+            await cache.shutdown()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("token", [None, 123], ids=["missing", "not-a-string"])
+    async def test_a_tenant_with_no_string_auth_token_gets_403_and_builds_nothing(
+        self, token: Any
+    ) -> None:
+        built: list[str] = []
+
+        def resolve(sid: str) -> TACConfigurationResult[None]:
+            config = tenant_config(sid)
+            del config["auth_token"]
+            if token is not None:
+                config["auth_token"] = token
+            return TACConfigurationResult(config=config)
+
+        cache = create_tac_instance_cache(
+            get_tac_configuration_for_account_sid=resolve,
+            configure_tac_instance=lambda tac, sid, ctx: built.append(sid),
+        )
+        server = TACFastAPIServer(get_tac=cache.get_tac, config=TACServerConfig())
+        try:
+            response = await post_form(server, "/twiml", call_params(SID_A), TOKEN_A)
+            assert response.status_code == 403
+            assert built == [] and cache.size == 0
         finally:
             await cache.shutdown()
 
@@ -1015,6 +1057,7 @@ def test_exports_the_multi_tenant_surface() -> None:
     for name in (
         "TACConfigurationResult",
         "TACInstanceCache",
+        "TACInstanceCacheWarmFailure",
         "TACInstanceCacheWarmResult",
         "create_tac_instance_cache",
     ):
