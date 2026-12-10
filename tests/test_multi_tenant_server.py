@@ -18,6 +18,7 @@ from twilio.request_validator import RequestValidator
 from tac import TAC, SignatureCheck, TACConfigurationResult, create_tac_instance_cache
 from tac.channels.sms import SMSChannel
 from tac.channels.voice import VoiceChannel
+from tac.models.conversation import Communication
 from tac.server import TACFastAPIServer, TACServerConfig
 
 SID_A = "AC" + "a" * 32
@@ -548,6 +549,22 @@ class TestConversationWebhook:
         assert record.error == "send failed for ***"
         assert "send failed for ***" in record.exc_text
         assert "+15555550100" not in record.exc_text
+
+    @pytest.mark.asyncio
+    async def test_logs_a_validation_failure_without_the_payload(self) -> None:
+        tac = make_tac(SID_A, voice=False, sms=True)
+        server = make_server(Tenants(tac))
+
+        async def fail(self: Any, data: dict[str, Any], token: str | None = None) -> None:
+            Communication.model_validate({"content": {"text": "private message"}})
+
+        with _capture_tac_logs() as records, patch.object(SMSChannel, "process_webhook", fail):
+            await post_json(server, "/webhook", co_webhook(SID_A), TOKEN_A)
+            await asyncio.sleep(0.01)
+        record: Any = next(r for r in records if r.getMessage() == "Webhook processing error")
+        assert "private message" not in record.error
+        assert not record.exc_info
+        assert not record.exc_text
 
 
 # --------------------------------------------------------------------------- CI webhook

@@ -1,5 +1,6 @@
 """How TAC configures the process-wide `tac` logger and tags tenant records."""
 
+import json
 import logging
 from collections.abc import Iterator
 from typing import Any
@@ -9,7 +10,7 @@ import pytest
 from tac import TAC, TACConfig, TACConfigurationResult
 from tac.channels.sms import SMSChannel
 from tac.core.instance_cache import create_tac_instance_cache
-from tac.core.logging import get_logger, log_context
+from tac.core.logging import JSONFormatter, get_logger, log_context
 from tac.server import TACFastAPIServer, TACServerConfig
 
 SID_A = "AC" + "a" * 32
@@ -196,3 +197,45 @@ class TestMasksRecordsForAppHandlers:
         assert "+15555550100" not in output
         assert "person@example.com" not in output
         assert output.startswith("Inbound from *** ***")
+
+    def test_masks_strings_nested_in_structured_fields(self, tac_logger: logging.Logger) -> None:
+        app_handler = Records()
+        tac_logger.addHandler(app_handler)
+        tac_logger.setLevel(logging.DEBUG)
+        details = {"caller": "+15555550100", "to": ["person@example.com"], "count": 2}
+
+        get_logger("test_masking").info("event", details=details)
+
+        record: Any = app_handler.records[0]
+        assert record.details == {"caller": "***", "to": ["***"], "count": 2}
+        assert details["caller"] == "+15555550100"
+
+    def test_app_handler_never_sees_the_raw_exception(self, tac_logger: logging.Logger) -> None:
+        app_handler = Records()
+        tac_logger.addHandler(app_handler)
+        tac_logger.setLevel(logging.DEBUG)
+
+        try:
+            raise ValueError("lookup failed for person@example.com")
+        except ValueError:
+            get_logger("test_masking").error("Lookup failed", exc_info=True)
+
+        record = app_handler.records[0]
+        assert record.exc_info is None
+        assert record.exc_text is not None
+        assert "ValueError: lookup failed for ***" in record.exc_text
+        assert "ValueError: lookup failed for ***" in logging.Formatter().format(record)
+
+    def test_json_formatter_keeps_the_masked_exception(self, tac_logger: logging.Logger) -> None:
+        app_handler = Records()
+        app_handler.setFormatter(JSONFormatter())
+        tac_logger.addHandler(app_handler)
+        tac_logger.setLevel(logging.DEBUG)
+
+        try:
+            raise ValueError("lookup failed for person@example.com")
+        except ValueError:
+            get_logger("test_masking").error("Lookup failed", exc_info=True)
+
+        output = json.loads(app_handler.format(app_handler.records[0]))
+        assert "ValueError: lookup failed for ***" in output["exception"]

@@ -118,6 +118,17 @@ def _scrub_pii(value: str) -> str:
     return value
 
 
+def _scrub_field(value: Any) -> Any:
+    """`_scrub_pii` every string in `value`, copying containers instead of mutating the caller's."""
+    if isinstance(value, str):
+        return _scrub_pii(value)
+    if isinstance(value, Mapping):
+        return {k: _scrub_field(v) for k, v in value.items()}
+    if isinstance(value, (list, tuple, set, frozenset)):
+        return type(value)(_scrub_field(v) for v in value)
+    return value
+
+
 class _ScrubPiiFilter(logging.Filter):
     """Mask phone numbers and emails in a record before any handler sees it.
 
@@ -131,10 +142,14 @@ class _ScrubPiiFilter(logging.Filter):
         record.msg = _scrub_pii(record.getMessage())
         record.args = None
         for key, value in record.__dict__.items():
-            if key not in _RESERVED_LOG_ATTRS and isinstance(value, str):
-                record.__dict__[key] = _scrub_pii(value)
-        if record.exc_info and not record.exc_text:
-            record.exc_text = _scrub_pii(self._exception_formatter.formatException(record.exc_info))
+            if key not in _RESERVED_LOG_ATTRS:
+                record.__dict__[key] = _scrub_field(value)
+        if record.exc_info:
+            if not record.exc_text:
+                record.exc_text = self._exception_formatter.formatException(record.exc_info)
+            record.exc_text = _scrub_pii(record.exc_text)
+            # Handlers that format exc_info themselves would print it unmasked.
+            record.exc_info = None
         return True
 
 
@@ -169,8 +184,10 @@ class JSONFormatter(logging.Formatter):
         }
 
         # Add exception info if present
-        if record.exc_info:
-            log_data["exception"] = _scrub_pii(self.formatException(record.exc_info))
+        if record.exc_info and not record.exc_text:
+            record.exc_text = self.formatException(record.exc_info)
+        if record.exc_text:
+            log_data["exception"] = _scrub_pii(record.exc_text)
 
         # Add extra fields from LogRecord
         # Skip standard fields and internal fields

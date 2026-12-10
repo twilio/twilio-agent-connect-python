@@ -12,6 +12,7 @@ from typing import Any, Generic, TypeVar
 
 from pydantic import ValidationError
 
+from tac.context.base import describe_error
 from tac.core.config import TACConfig
 from tac.core.logging import (
     _configure_tac_logger_once,
@@ -389,7 +390,7 @@ class TACInstanceCache(Generic[ContextT]):
         try:
             return TACConfig(**{**config, "account_sid": account_sid})
         except ValidationError as e:
-            raise ValueError(f"Invalid configuration: {e}") from e
+            raise ValueError(f"Invalid configuration: {describe_error(e)}") from None
 
     def _check_open(self) -> None:
         if self._closed:

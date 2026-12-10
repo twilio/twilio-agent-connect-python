@@ -208,6 +208,20 @@ class TestBuilding:
         await cache.shutdown()
 
     @pytest.mark.asyncio
+    async def test_invalid_config_error_leaves_out_the_config_values(self, clock: Any) -> None:
+        cache = create_tac_instance_cache(
+            get_tac_configuration_for_account_sid=lambda sid: {"auth_token": "token-a"},
+            configure_tac_instance=lambda tac, sid, ctx: None,
+        )
+        with pytest.raises(ValueError, match="Invalid configuration") as raised:
+            await cache.get_tac(SID_A)
+        assert "token-a" not in str(raised.value)
+        assert "api_key" in str(raised.value)
+        assert raised.value.__cause__ is None
+        assert raised.value.__suppress_context__
+        await cache.shutdown()
+
+    @pytest.mark.asyncio
     async def test_builds_the_tac_off_the_event_loop(self, clock: Any) -> None:
         loop_thread = threading.current_thread()
         threads: list[threading.Thread] = []

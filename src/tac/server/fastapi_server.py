@@ -16,8 +16,11 @@ import re
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any, TypeAlias, cast
 
+from pydantic import ValidationError
+
 from tac.channels.base import BaseChannel
 from tac.channels.websocket_protocol import WebSocketDisconnectError
+from tac.context.base import describe_error
 from tac.core.config import CALL_EVENT_KINDS, TACConfig
 from tac.core.instance_cache import SignatureCheck
 from tac.core.logging import _configure_tac_logger_once, get_logger, log_context
@@ -562,11 +565,14 @@ class TACFastAPIServer:
             try:
                 await channel.process_webhook(data, token)
             except Exception as e:
+                # A validation error's message and traceback repeat the payload,
+                # which can be message content that PII masking doesn't catch.
+                invalid_payload = isinstance(e, ValidationError)
                 logger.error(
                     "Webhook processing error",
                     channel=channel.get_channel_name().lower(),
-                    error=str(e),
-                    exc_info=True,
+                    error=describe_error(e) if invalid_payload else str(e),
+                    exc_info=not invalid_payload,
                 )
             finally:
                 release()
