@@ -592,7 +592,9 @@ class ConversationClient(BaseAPIClient):
                     self.logger.error(
                         f"Failed to parse configuration {configuration_id}: {describe_error(e)}"
                     )
-                    raise ValueError(f"Invalid configuration response schema: {e}") from e
+                    raise ValueError(
+                        f"Invalid configuration response schema: {describe_error(e)}"
+                    ) from None
 
         except httpx.HTTPError as e:
             self.logger.error(f"Failed to get configuration: {describe_error(e)}")

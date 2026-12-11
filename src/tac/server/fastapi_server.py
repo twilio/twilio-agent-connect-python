@@ -308,10 +308,9 @@ class TACFastAPIServer:
                     await channel.process_webhook(webhook_data, idempotency_token)
                 except Exception as e:
                     logger.error(
-                        "Error processing webhook in channel",
-                        channel=channel.get_channel_name(),
-                        error=str(e),
-                        exc_info=True,
+                        "Webhook processing error",
+                        channel=channel.get_channel_name().lower(),
+                        **error_log_fields(e),
                     )
 
             @app.post(config.conversation_webhook_path, dependencies=[Depends(http_sig)])
@@ -340,7 +339,7 @@ class TACFastAPIServer:
                         )
                     return JSONResponse(content={"status": "ok"}, status_code=200)
                 except Exception as e:
-                    logger.error("Conversation webhook error", error=str(e), exc_info=True)
+                    logger.error("Conversation webhook error", **error_log_fields(e))
                     return JSONResponse(
                         content={"status": "error", "message": "Failed to process webhook"},
                         status_code=400,
@@ -377,8 +376,8 @@ class TACFastAPIServer:
                     form_data = await request.form()
                     payload_dict = {k: v for k, v in form_data.items() if isinstance(v, str)}
                     await vc.handle_twilio_provider_callback(payload_dict)
-                except Exception:
-                    logger.error("Failed to process ConversationRelay callback", exc_info=True)
+                except Exception as e:
+                    logger.error("ConversationRelay callback error", **error_log_fields(e))
                     return Response(content="", media_type="text/plain", status_code=400)
                 return Response(content="", media_type="text/plain", status_code=200)
 
@@ -387,6 +386,7 @@ class TACFastAPIServer:
             # payload sniffing.
             async def handle_call_event(
                 request: Request,
+                kind: str,
                 handler: Callable[[dict[str, str]], Awaitable[None]],
             ) -> Response:
                 """Parse a Twilio call webhook form and dispatch it to ``handler``."""
@@ -394,8 +394,8 @@ class TACFastAPIServer:
                     form_data = await request.form()
                     payload_dict = {k: v for k, v in form_data.items() if isinstance(v, str)}
                     await handler(payload_dict)
-                except Exception:
-                    logger.error("Failed to process call event callback", exc_info=True)
+                except Exception as e:
+                    logger.error(f"Call {kind} callback error", **error_log_fields(e))
                     return Response(content="", media_type="text/plain", status_code=400)
                 return Response(content="", media_type="text/plain", status_code=200)
 
@@ -405,7 +405,7 @@ class TACFastAPIServer:
             )
             async def call_status_callback(request: Request) -> Response:
                 """Handle a Twilio call status callback (progress and disposition)."""
-                return await handle_call_event(request, vc.handle_call_status_event)
+                return await handle_call_event(request, "status", vc.handle_call_status_event)
 
             @app.post(
                 tac.config.call_event_path("amd"),
@@ -413,7 +413,7 @@ class TACFastAPIServer:
             )
             async def call_amd_callback(request: Request) -> Response:
                 """Handle a Twilio async AMD status callback (answering machine detection)."""
-                return await handle_call_event(request, vc.handle_amd_event)
+                return await handle_call_event(request, "amd", vc.handle_amd_event)
 
             @app.post(
                 tac.config.call_event_path("recording"),
@@ -421,7 +421,7 @@ class TACFastAPIServer:
             )
             async def call_recording_callback(request: Request) -> Response:
                 """Handle a Twilio recording status callback."""
-                return await handle_call_event(request, vc.handle_recording_event)
+                return await handle_call_event(request, "recording", vc.handle_recording_event)
 
         if config.cintel_webhook_path is not None:
 
