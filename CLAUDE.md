@@ -155,6 +155,7 @@ CI (`.github/workflows/ci.yml`) runs lockfile hygiene, ruff, mypy, tests on Pyth
 - `/e2e` (`.claude/skills/e2e/`) runs the live e2e suite locally and reports in chat.
 - `/sync-to-ts-sdk` (`.claude/skills/sync-to-ts-sdk/`) ports a merged change to twilio-agent-connect-typescript. Behavior changes should land in both SDKs.
 - When creating PRs, read and fill in `.github/PULL_REQUEST_TEMPLATE.md`.
+- This is a public repository: never put internal issue-tracker references (ticket keys such as `ABC-123`, tracker URLs, ticket titles) in commit messages, PR titles or PR descriptions, even when the branch name, commit history or conversation mentions one. Describe the change itself, and link only public GitHub issues and PRs.
 
 ## Common Pitfalls
 
