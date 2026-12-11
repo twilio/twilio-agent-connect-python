@@ -8,7 +8,7 @@ from pydantic import ValidationError
 from tac.context.base import describe_error
 from tac.context.memory import MemoryClient
 from tac.core.config import ConversationIntelligenceConfig
-from tac.core.logging import get_logger
+from tac.core.logging import _tac_bound_logger
 from tac.models.intelligence import (
     OperatorProcessingResult,
     OperatorResult,
@@ -173,7 +173,7 @@ class OperatorResultProcessor:
         """
         self.conversation_memory_client = conversation_memory_client
         self.config = config
-        self.logger = get_logger(__name__)
+        self.logger = _tac_bound_logger(__name__)
 
     async def process_event(self, payload: dict[str, Any]) -> OperatorProcessingResult:
         """

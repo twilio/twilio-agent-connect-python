@@ -216,6 +216,18 @@ Telemetry is on by default. To disable it, set the following environment variabl
 TAC_ANALYTICS_DISABLED=true
 ```
 
+## Logging
+
+TAC logs to the standard library's `tac` logger and masks phone numbers and email addresses. Set the level with `TWILIO_LOG_LEVEL`. To send TAC's logs elsewhere, configure that logger before creating a `TAC`, a `create_tac_instance_cache()` cache or a server:
+
+```python
+import logging
+
+tac_logger = logging.getLogger("tac")
+tac_logger.addHandler(my_handler)
+tac_logger.setLevel(logging.INFO)
+```
+
 ## Learn More
 
 **Examples & Guides:**

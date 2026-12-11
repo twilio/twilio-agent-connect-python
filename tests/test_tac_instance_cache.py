@@ -1,11 +1,13 @@
 """Tests for ``create_tac_instance_cache``."""
 
 import asyncio
+import logging
 import threading
 from collections.abc import Callable, Iterator
 from typing import Any
 from unittest.mock import patch
 
+import httpx
 import pytest
 
 from tac import TAC, TACConfig
@@ -204,6 +206,20 @@ class TestBuilding:
         )
         with pytest.raises(ValueError, match="Invalid configuration"):
             await cache.get_tac(SID_A)
+        await cache.shutdown()
+
+    @pytest.mark.asyncio
+    async def test_invalid_config_error_leaves_out_the_config_values(self, clock: Any) -> None:
+        cache = create_tac_instance_cache(
+            get_tac_configuration_for_account_sid=lambda sid: {"auth_token": "token-a"},
+            configure_tac_instance=lambda tac, sid, ctx: None,
+        )
+        with pytest.raises(ValueError, match="Invalid configuration") as raised:
+            await cache.get_tac(SID_A)
+        assert "token-a" not in str(raised.value)
+        assert "api_key" in str(raised.value)
+        assert raised.value.__cause__ is None
+        assert raised.value.__suppress_context__
         await cache.shutdown()
 
     @pytest.mark.asyncio
@@ -552,6 +568,52 @@ class TestBuildFailures:
         await cache.shutdown()
 
     @pytest.mark.asyncio
+    async def test_the_backoff_error_names_the_account_and_the_wait_in_ms(self, clock: Any) -> None:
+        cache, tenants, _ = make_cache(build_retry_backoff_seconds=(1, 60))
+        tenants.fail[SID_A] = RuntimeError("db down")
+        with pytest.raises(RuntimeError):
+            await cache.get_tac(SID_A)
+        clock.advance(0.25)
+        with pytest.raises(RuntimeError) as raised:
+            await cache.get_tac(SID_A)
+        assert str(raised.value) == (
+            f"TAC build for {SID_A} failed recently; backing off for 750 ms"
+        )
+        await cache.shutdown()
+
+    @pytest.mark.asyncio
+    async def test_logs_a_failed_build_with_its_error_message_and_wait_ms(self, clock: Any) -> None:
+        cache, tenants, _ = make_cache(build_retry_backoff_seconds=(2, 60))
+        tenants.fail[SID_A] = RuntimeError("lookup failed for person@example.com")
+        with _capture_tac_logs() as records, pytest.raises(RuntimeError):
+            await cache.get_tac(SID_A)
+        failed: Any = next(r for r in records if r.getMessage() == "TAC build failed")
+        assert failed.wait_ms == 2000
+        assert isinstance(failed.wait_ms, int)
+        assert failed.error == "lookup failed for ***"
+        assert failed.account_sid == SID_A
+        assert "lookup failed for ***" in failed.exc_text
+        await cache.shutdown()
+
+    @pytest.mark.asyncio
+    async def test_logs_a_failed_api_call_in_a_build_without_its_content(self, clock: Any) -> None:
+        request = httpx.Request("GET", "https://api.example.com/v1/Configurations?token=token-a")
+        failure = httpx.HTTPStatusError(
+            "Client error for url https://api.example.com/v1/Configurations?token=token-a",
+            request=request,
+            response=httpx.Response(401, request=request),
+        )
+        cache, tenants, _ = make_cache()
+        tenants.fail[SID_A] = failure
+        with _capture_tac_logs() as records, pytest.raises(httpx.HTTPStatusError):
+            await cache.get_tac(SID_A)
+        failed: Any = next(r for r in records if r.getMessage() == "TAC build failed")
+        assert failed.error == "GET /v1/Configurations: status 401"
+        assert not failed.exc_info
+        assert not failed.exc_text
+        await cache.shutdown()
+
+    @pytest.mark.asyncio
     async def test_doubles_the_backoff_up_to_the_max(self, clock: Any) -> None:
         cache, tenants, _ = make_cache(build_retry_backoff_seconds=(1, 4))
         tenants.fail[SID_A] = RuntimeError("down")
@@ -684,6 +746,63 @@ class TestMaxTenants:
         assert cache.size == 2
         assert await get(cache, SID_A) is a
         release()
+        await cache.shutdown()
+
+    @pytest.mark.asyncio
+    async def test_warns_once_while_every_tac_is_busy_and_again_after_dropping_under_the_cap(
+        self, clock: Any
+    ) -> None:
+        message = "Every cached TAC is busy; holding more than the tenant limit until some go idle"
+        cache, _, _ = make_cache(max_tenants=1)
+        with _capture_tac_logs() as records:
+            release_a = (await get(cache, SID_A)).track_activity()
+            release_b = (await get(cache, SID_B)).track_activity()
+            await get(cache, SID_C)
+            cache._sweep()
+            assert [r.getMessage() for r in records].count(message) == 1
+            warning: Any = next(r for r in records if r.getMessage() == message)
+            assert not hasattr(warning, "account_sid")
+
+            release_a()
+            release_b()
+            cache._sweep()
+            (await get(cache, SID_A)).track_activity()
+            await get(cache, SID_B)
+            assert [r.getMessage() for r in records].count(message) == 2
+        await cache.shutdown()
+
+    @pytest.mark.asyncio
+    async def test_invalidate_back_under_the_cap_rearms_the_all_busy_warning(
+        self, clock: Any
+    ) -> None:
+        cache, _, _ = make_cache(max_tenants=1)
+        (await get(cache, SID_A)).track_activity()
+        (await get(cache, SID_B)).track_activity()
+        assert cache._warned_all_busy
+        cache.invalidate(SID_B)
+        # A busy rebuild before the next sweep would otherwise go unwarned.
+        assert not cache._warned_all_busy
+        await cache.shutdown()
+
+    @pytest.mark.asyncio
+    async def test_logs_evictions_with_reason_idle_invalidate_and_max_tenants(
+        self, clock: Any
+    ) -> None:
+        cache, _, _ = make_cache(max_tenants=1, idle_timeout_seconds=10)
+        with _capture_tac_logs() as records:
+            await get(cache, SID_A)
+            clock.advance(1)
+            await get(cache, SID_B)  # evicts A over the cap
+            cache.invalidate(SID_B)
+            await get(cache, SID_C)
+            clock.advance(10)
+            cache._sweep()
+        evictions = [
+            (r.account_sid, r.reason)  # type: ignore[attr-defined]
+            for r in records
+            if r.getMessage() == "Evicting TAC"
+        ]
+        assert evictions == [(SID_A, "max_tenants"), (SID_B, "invalidate"), (SID_C, "idle")]
         await cache.shutdown()
 
     @pytest.mark.asyncio
@@ -1019,3 +1138,15 @@ class TestOptions:
         cache, _, _ = make_cache()
         assert cache.size == 0
         assert cache._sweeper is None
+
+
+class _capture_tac_logs:  # noqa: N801 - used as a context manager
+    def __enter__(self) -> list[logging.LogRecord]:
+        self.records: list[logging.LogRecord] = []
+        self.handler = logging.Handler()
+        self.handler.emit = self.records.append  # type: ignore[method-assign]
+        logging.getLogger("tac").addHandler(self.handler)
+        return self.records
+
+    def __exit__(self, *exc: object) -> None:
+        logging.getLogger("tac").removeHandler(self.handler)

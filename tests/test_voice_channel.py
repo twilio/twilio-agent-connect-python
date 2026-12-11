@@ -1,6 +1,8 @@
 """Tests for Voice Channel."""
 
 import asyncio
+import logging
+from collections.abc import Iterator
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -22,6 +24,15 @@ from tac.models.voice import (
     VoiceTwiMLOptionsConversationRelay,
 )
 from tests.voice_invariants import assert_no_residual_state
+
+
+@pytest.fixture
+def tac_log(caplog: pytest.LogCaptureFixture) -> Iterator[pytest.LogCaptureFixture]:
+    """`caplog` wired to the `tac` logger, which doesn't propagate to the root."""
+    logger = logging.getLogger("tac")
+    logger.addHandler(caplog.handler)
+    yield caplog
+    logger.removeHandler(caplog.handler)
 
 
 def get_test_config() -> dict:
@@ -2633,7 +2644,9 @@ class TestConversationInitializationFlow:
 
     @pytest.mark.asyncio
     @patch("tac.channels.voice.conversation_relay.provider._POLL_BASE_DELAY", 0)
-    async def test_error_when_no_conversations_found(self, capsys: pytest.CaptureFixture) -> None:
+    async def test_error_when_no_conversations_found(
+        self, tac_log: pytest.LogCaptureFixture
+    ) -> None:
         """Test RuntimeError when ConversationRelay creates 0 conversations."""
         from tac.channels.websocket_protocol import WebSocketDisconnectError
 
@@ -2655,12 +2668,9 @@ class TestConversationInitializationFlow:
         # Drive the real websocket handler - error will be caught and logged
         await channel.handle_websocket(mock_websocket)
 
-        # Capture output
-        captured = capsys.readouterr()
-
         # Verify error was logged with correct message (now includes poll attempt count)
-        assert "Expected exactly 1 conversation" in captured.out
-        assert "but found 0" in captured.out
+        assert "Expected exactly 1 conversation" in tac_log.text
+        assert "but found 0" in tac_log.text
 
         # Verify Conversation Orchestrator was polled (up to _POLL_ATTEMPTS)
         assert tac.conversation_orchestrator_client.list_conversations.call_count == 10
@@ -2671,7 +2681,7 @@ class TestConversationInitializationFlow:
     @pytest.mark.asyncio
     @patch("tac.channels.voice.conversation_relay.provider._POLL_BASE_DELAY", 0)
     async def test_error_when_multiple_conversations_found(
-        self, capsys: pytest.CaptureFixture
+        self, tac_log: pytest.LogCaptureFixture
     ) -> None:
         """Test RuntimeError when ConversationRelay creates 2+ conversations."""
         from tac.channels.websocket_protocol import WebSocketDisconnectError
@@ -2709,12 +2719,9 @@ class TestConversationInitializationFlow:
         # Drive the real websocket handler - error will be caught and logged
         await channel.handle_websocket(mock_websocket)
 
-        # Capture output
-        captured = capsys.readouterr()
-
         # Verify error was logged with correct message
-        assert "Expected exactly 1 conversation" in captured.out
-        assert "but found 2" in captured.out
+        assert "Expected exactly 1 conversation" in tac_log.text
+        assert "but found 2" in tac_log.text
 
         # Verify CO was polled (up to _POLL_ATTEMPTS since count != 1)
         assert co_client.list_conversations.call_count == 10

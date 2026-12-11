@@ -2,6 +2,7 @@
 
 import json
 import logging
+import os
 import re
 import sys
 from collections.abc import Iterator, Mapping
@@ -13,19 +14,63 @@ from typing import Any
 # Fields added to every ContextLogger record in the current context, e.g. the
 # tenant's account_sid while a multi-tenant server handles its request. Tasks
 # created inside the context inherit it.
-_log_context: ContextVar[Mapping[str, Any]] = ContextVar(
-    "tac_log_context", default=MappingProxyType({})
+_EMPTY_FIELDS: Mapping[str, Any] = MappingProxyType({})
+_log_context: ContextVar[Mapping[str, Any]] = ContextVar("tac_log_context", default=_EMPTY_FIELDS)
+
+
+# The tag map of the TAC being constructed, so the clients and processor it
+# builds share it (see `TAC._log_fields`).
+_constructing_tac_fields: ContextVar[dict[str, Any] | None] = ContextVar(
+    "tac_constructing_tac_fields", default=None
 )
 
 
 @contextmanager
 def log_context(**fields: Any) -> Iterator[None]:
-    """Add `fields` to every TAC log record emitted inside the block."""
+    """Add `fields` to every TAC log record emitted inside the block.
+
+    A TAC built inside the block, and its clients, channels and providers, keep
+    the fields on their own log records afterwards too.
+    """
     token = _log_context.set({**_log_context.get(), **fields})
     try:
         yield
     finally:
         _log_context.reset(token)
+
+
+@contextmanager
+def _constructing_tac(fields: dict[str, Any]) -> Iterator[None]:
+    token = _constructing_tac_fields.set(fields)
+    try:
+        yield
+    finally:
+        _constructing_tac_fields.reset(token)
+
+
+def _new_tac_log_fields() -> dict[str, Any]:
+    """A TAC's tag map, starting from the log context it is built in.
+
+    A multi-tenant cache builds each tenant's TAC inside
+    `log_context(account_sid=...)`, so the TAC keeps that tag outside requests.
+    """
+    return dict(_log_context.get())
+
+
+def _tac_bound_logger(name: str, fields: Mapping[str, Any] | None = None) -> "ContextLogger":
+    """A logger whose records carry a TAC's tag map, read when each record is logged.
+
+    `fields` defaults to the map of the TAC being constructed, else the current
+    log context. Reading at log time lets a multi-tenant server tag a TAC on its
+    first request and have the components built earlier follow.
+    """
+    if fields is None:
+        fields = _constructing_tac_fields.get()
+        if fields is None:
+            fields = _new_tac_log_fields()
+    logger = get_logger(name)
+    logger._shared = fields
+    return logger
 
 
 # Standard logging attributes that should not be included in structured output
@@ -73,6 +118,52 @@ def _scrub_pii(value: str) -> str:
     return value
 
 
+def _scrub_field(value: Any, seen: frozenset[int] = frozenset()) -> Any:
+    """`_scrub_pii` every string in `value`, copying containers.
+
+    Subclasses come back as their base container (a named tuple as a tuple), since
+    their constructors can't be relied on to take an iterable.
+    """
+    if isinstance(value, str):
+        return _scrub_pii(value)
+    if not isinstance(value, (Mapping, list, tuple, set, frozenset)):
+        return value
+    if id(value) in seen:
+        return "[Circular]"
+    seen = seen | {id(value)}
+    if isinstance(value, Mapping):
+        return {k: _scrub_field(v, seen) for k, v in value.items()}
+    base = next(t for t in (list, tuple, set, frozenset) if isinstance(value, t))
+    return base(_scrub_field(v, seen) for v in value)
+
+
+class _ScrubPiiFilter(logging.Filter):
+    """Mask phone numbers and emails in a record before any handler sees it.
+
+    Attached to each TAC logger rather than to TAC's handler, so records stay
+    masked when the app replaces the handler on the `tac` logger.
+    """
+
+    _exception_formatter = logging.Formatter()
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        record.msg = _scrub_pii(record.getMessage())
+        record.args = None
+        for key, value in record.__dict__.items():
+            if key not in _RESERVED_LOG_ATTRS:
+                record.__dict__[key] = _scrub_field(value)
+        if record.exc_info:
+            if not record.exc_text:
+                record.exc_text = self._exception_formatter.formatException(record.exc_info)
+            record.exc_text = _scrub_pii(record.exc_text)
+            # Handlers that format exc_info themselves would print it unmasked.
+            record.exc_info = None
+        return True
+
+
+_SCRUB_PII_FILTER = _ScrubPiiFilter()
+
+
 class JSONFormatter(logging.Formatter):
     """JSON formatter for structured logging using only stdlib."""
 
@@ -101,8 +192,10 @@ class JSONFormatter(logging.Formatter):
         }
 
         # Add exception info if present
-        if record.exc_info:
-            log_data["exception"] = _scrub_pii(self.formatException(record.exc_info))
+        if record.exc_info and not record.exc_text:
+            record.exc_text = self.formatException(record.exc_info)
+        if record.exc_text:
+            log_data["exception"] = _scrub_pii(record.exc_text)
 
         # Add extra fields from LogRecord
         # Skip standard fields and internal fields
@@ -153,6 +246,7 @@ class ContextLogger:
         """
         self.logger = logger
         self.context = context
+        self._shared: Mapping[str, Any] = _EMPTY_FIELDS
 
     def _log(self, level: int, msg: str, exc_info: bool = False, **extra: Any) -> None:
         """
@@ -164,7 +258,7 @@ class ContextLogger:
             exc_info: Include exception info
             **extra: Additional fields to log
         """
-        merged_extra = {**_log_context.get(), **self.context, **extra}
+        merged_extra = {**_log_context.get(), **self._shared, **self.context, **extra}
         self.logger.log(level, msg, extra=merged_extra, exc_info=exc_info)
 
     def debug(self, msg: str, **extra: Any) -> None:
@@ -229,7 +323,9 @@ class ContextLogger:
         Returns:
             New ContextLogger with merged context
         """
-        return ContextLogger(self.logger, **{**self.context, **context})
+        bound = ContextLogger(self.logger, **{**self.context, **context})
+        bound._shared = self._shared
+        return bound
 
     def isEnabledFor(self, level: int) -> bool:  # noqa: N802 - matches logging.Logger API
         """
@@ -289,6 +385,33 @@ def setup_logging(log_level: str = "INFO", log_format: str = "json") -> logging.
     return logger
 
 
+def _configure_tac_logger_once(log_level: str | None = None) -> None:
+    """Configure the process-wide `tac` logger, unless it already has a handler.
+
+    Only the first configuration sets the level and handler, so a second TAC
+    (one per tenant in a multi-tenant server) doesn't reset them or remove
+    handlers the app installed.
+
+    Args:
+        log_level: Level to set; `TWILIO_LOG_LEVEL` (default `INFO`) when omitted.
+    """
+    if logging.getLogger("tac").handlers:
+        return
+    setup_logging(
+        log_level=log_level or os.environ.get("TWILIO_LOG_LEVEL", "INFO"), log_format="console"
+    )
+
+
+@contextmanager
+def _without_log_context() -> Iterator[None]:
+    """Log records inside the block without the request or build context."""
+    token = _log_context.set(_EMPTY_FIELDS)
+    try:
+        yield
+    finally:
+        _log_context.reset(token)
+
+
 def get_logger(name: str, **context: Any) -> ContextLogger:
     """
     Get a context-aware logger instance for a specific module.
@@ -302,4 +425,6 @@ def get_logger(name: str, **context: Any) -> ContextLogger:
     """
     # Create child logger under the tac namespace
     base_logger = logging.getLogger(f"tac.{name}")
+    if _SCRUB_PII_FILTER not in base_logger.filters:
+        base_logger.addFilter(_SCRUB_PII_FILTER)
     return ContextLogger(base_logger, **context)

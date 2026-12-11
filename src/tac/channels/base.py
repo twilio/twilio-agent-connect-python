@@ -11,7 +11,7 @@ from pydantic import ValidationError
 from tac import TAC
 from tac.context.base import describe_error
 from tac.core.analytics import track_event
-from tac.core.logging import get_logger
+from tac.core.logging import _tac_bound_logger
 from tac.models.conversation import ParticipantResponse
 from tac.models.memory import MemoryMode
 from tac.models.session import ConversationSession
@@ -63,7 +63,7 @@ class BaseChannel(ABC):
             raise ValueError(f"dedup_capacity must be positive, got {dedup_capacity}")
 
         self.tac = tac
-        self.logger = get_logger(self.__class__.__module__)
+        self.logger = _tac_bound_logger(self.__class__.__module__, tac._log_fields)
         self.memory_mode = memory_mode
 
         # Webhook deduplication

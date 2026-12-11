@@ -1,13 +1,13 @@
 import platform
 from enum import Enum
-from typing import get_args
+from typing import Any, get_args
 
 import httpx
 from pydantic import BaseModel, ValidationError
 from pydantic_core.core_schema import ErrorType
 
 from tac import __version__
-from tac.core.logging import get_logger
+from tac.core.logging import _tac_bound_logger
 
 # Built-in pydantic messages come from the schema. Validator-raised ones can repeat the input.
 _SCHEMA_MESSAGE_TYPES = frozenset(get_args(ErrorType)) - {"value_error", "assertion_error"}
@@ -66,6 +66,18 @@ def describe_error(error: Exception) -> str:
     return description
 
 
+def error_log_fields(error: Exception) -> dict[str, Any]:
+    """Log fields for a caught error, as the TypeScript SDK's `errorLogFields` gives.
+
+    A failed API call or validation is described by `describe_error` and logged
+    without its traceback, which would repeat the request, response or input.
+    Any other error keeps its message and traceback.
+    """
+    if isinstance(error, (httpx.HTTPError, ValidationError)):
+        return {"error": describe_error(error), "exc_info": False}
+    return {"error": str(error), "exc_info": True}
+
+
 class PartnerConnector(Enum):
     """Closed set of partner connectors allowed to identify themselves in the User-Agent.
 
@@ -121,7 +133,7 @@ class BaseAPIClient:
         self.region = region
         self._partner_connector: PartnerConnector | None = None
         self._partner_package_version: str | None = None
-        self.logger = get_logger(self.__class__.__name__)
+        self.logger = _tac_bound_logger(self.__class__.__name__)
 
     @staticmethod
     def _build_base_url(product: str, region: str | None) -> str:

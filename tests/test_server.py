@@ -1,6 +1,9 @@
 """Tests for TACFastAPIServer module."""
 
+import logging
 from hashlib import sha256
+from typing import Any
+from unittest.mock import AsyncMock, patch
 
 import pytest
 from twilio.request_validator import RequestValidator
@@ -40,6 +43,18 @@ def sign_json_webhook(url: str, raw_body: bytes) -> tuple[str, str]:
     sep = "&" if "?" in url else "?"
     signed_url = f"{url}{sep}bodySHA256={body_hash}"
     return signed_url, compute_signature(signed_url, {})
+
+
+class _capture_tac_logs:  # noqa: N801 - used as a context manager
+    def __enter__(self) -> list[logging.LogRecord]:
+        self.records: list[logging.LogRecord] = []
+        self.handler = logging.Handler()
+        self.handler.emit = self.records.append  # type: ignore[method-assign]
+        logging.getLogger("tac").addHandler(self.handler)
+        return self.records
+
+    def __exit__(self, *exc: object) -> None:
+        logging.getLogger("tac").removeHandler(self.handler)
 
 
 class TestTACServerConfig:
@@ -347,6 +362,48 @@ class TestCallEventRoutes:
         )
         assert resp.status_code == 400
 
+    @pytest.mark.parametrize(
+        ("path", "handler", "message"),
+        [
+            (
+                "/twilio/call-events/status",
+                "handle_call_status_event",
+                "Call status callback error",
+            ),
+            ("/twilio/call-events/amd", "handle_amd_event", "Call amd callback error"),
+            (
+                "/twilio/call-events/recording",
+                "handle_recording_event",
+                "Call recording callback error",
+            ),
+            (
+                "/conversation-relay-callback",
+                "handle_twilio_provider_callback",
+                "ConversationRelay callback error",
+            ),
+        ],
+    )
+    def test_logs_a_failing_callback_with_the_multi_tenant_message(
+        self, path: str, handler: str, message: str
+    ) -> None:
+        from tac.channels.voice import VoiceChannel
+
+        tac = TAC(get_test_config())
+        client = self._client(VoiceChannel(tac))
+        form_data = {"CallSid": "CA1", "AccountSid": "ACtest123"}
+        failing = AsyncMock(side_effect=RuntimeError("handler broke"))
+        with _capture_tac_logs() as records, patch.object(VoiceChannel, handler, failing):
+            resp = client.post(  # type: ignore[attr-defined]
+                path,
+                data=form_data,
+                headers={
+                    "X-Twilio-Signature": compute_signature(f"http://testserver{path}", form_data)
+                },
+            )
+        assert resp.status_code == 400
+        failed: Any = next(r for r in records if r.getMessage() == message)
+        assert failed.error == "handler broke"
+
     def test_returns_400_when_call_sid_is_missing(self) -> None:
         """Better a 400 than handing the handler an empty SID to act on."""
         from tac.channels.voice import VoiceChannel
@@ -593,6 +650,34 @@ class TestTACFastAPIServer:
             # Both channels should have been called despite SMS error
             mock_sms.assert_called_once()
             mock_chat.assert_called_once()
+
+    @pytest.mark.asyncio
+    async def test_logs_a_failing_channel_with_the_multi_tenant_message(self) -> None:
+        import asyncio
+
+        from httpx import ASGITransport, AsyncClient
+
+        from tac.channels import SMSChannel
+        from tac.server import TACFastAPIServer
+
+        tac = TAC(get_test_config())
+        sms = SMSChannel(tac)
+        server = TACFastAPIServer(tac=tac, config=TACServerConfig(), messaging_channels=[sms])
+        failing = AsyncMock(side_effect=RuntimeError("sms broke"))
+        with _capture_tac_logs() as records, patch.object(sms, "process_webhook", failing):
+            raw_body = b'{"eventType": "COMMUNICATION_CREATED", "data": {}}'
+            signed_url, signature = sign_json_webhook("http://test/webhook", raw_body)
+            transport = ASGITransport(app=server.app)
+            async with AsyncClient(transport=transport, base_url="http://test") as client:
+                await client.post(
+                    signed_url,
+                    content=raw_body,
+                    headers={"content-type": "application/json", "X-Twilio-Signature": signature},
+                )
+            await asyncio.sleep(0)
+        failed: Any = next(r for r in records if r.getMessage() == "Webhook processing error")
+        assert failed.channel == "sms"
+        assert failed.error == "sms broke"
 
     def test_create_app_voice_only(self) -> None:
         from tac.channels.voice import VoiceChannel

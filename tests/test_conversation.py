@@ -1244,8 +1244,16 @@ class TestConversationClient:
         )
 
         with patch.object(client, "_get_sync_client", return_value=mock_client):
-            with pytest.raises(ValueError, match="Invalid configuration response schema"):
+            with pytest.raises(
+                ValueError, match="Invalid configuration response schema"
+            ) as excinfo:
                 client.get_configuration(configuration_id="conv_configuration_test123")
+        # The message names fields only and drops the chained pydantic error,
+        # whose text repeats the response body.
+        assert "MGtest123" not in str(excinfo.value)
+        assert "description" in str(excinfo.value)
+        assert excinfo.value.__cause__ is None
+        assert excinfo.value.__suppress_context__
 
     @pytest.mark.no_auto_mock
     def test_get_configuration_network_error(self):
