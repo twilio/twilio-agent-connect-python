@@ -626,6 +626,9 @@ class TestBuildFailures:
         assert str(raised.value) == (
             f"TAC build for {SID_A} failed recently; backing off for 750 ms"
         )
+        from tac.core.instance_cache import _TACBuildBackoffError
+
+        assert isinstance(raised.value, _TACBuildBackoffError)
         await cache.shutdown()
 
     @pytest.mark.asyncio

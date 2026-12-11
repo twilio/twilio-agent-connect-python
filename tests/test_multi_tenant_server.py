@@ -279,6 +279,24 @@ class TestInboundCallTwiml:
         assert failed[0].exc_text and "db down" in failed[0].exc_text
 
     @pytest.mark.asyncio
+    async def test_logs_a_backoff_rejection_as_a_one_line_warning(self) -> None:
+        from tac.core.instance_cache import _TACBuildBackoffError
+
+        message = f"TAC build for {SID_A} failed recently; backing off for 750 ms"
+        tenants = Tenants(make_tac(SID_A))
+        tenants.errors[SID_A] = _TACBuildBackoffError(message)
+        server = make_server(tenants)
+        with _capture_tac_logs() as records:
+            response = await post_form(server, "/twiml", call_params(SID_A), TOKEN_A)
+        assert response.status_code == 503
+        backing_off: Any = next(r for r in records if r.getMessage() == "TAC build backing off")
+        assert backing_off.levelno == logging.WARNING
+        assert backing_off.account_sid == SID_A
+        assert backing_off.error == message
+        assert not backing_off.exc_info and not backing_off.exc_text
+        assert not [r for r in records if r.getMessage() == "TAC lookup failed"]
+
+    @pytest.mark.asyncio
     async def test_logs_a_failed_api_call_in_get_tac_without_its_content(self) -> None:
         tenants = Tenants(make_tac(SID_A))
         tenants.errors[SID_A] = http_failure()

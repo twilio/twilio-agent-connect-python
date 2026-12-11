@@ -91,6 +91,11 @@ def _retrieve_exception(task: asyncio.Task[Any]) -> None:
         task.exception()
 
 
+class _TACBuildBackoffError(RuntimeError):
+    """Rejects a lookup while the account backs off after a failed build. The server
+    logs it as a one-line warning: the failure itself was already logged once."""
+
+
 @dataclass(frozen=True)
 class TACConfigurationResult(Generic[ContextT]):
     """What the resolver returns for a known account.
@@ -286,7 +291,7 @@ class TACInstanceCache(Generic[ContextT]):
 
         failure = self._failures.get(account_sid)
         if failure is not None and now < failure.retry_at:
-            raise RuntimeError(
+            raise _TACBuildBackoffError(
                 f"TAC build for {account_sid} failed recently; backing off for "
                 f"{round((failure.retry_at - now) * 1000)} ms"
             )
