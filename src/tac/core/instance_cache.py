@@ -9,7 +9,7 @@ from collections.abc import Awaitable, Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from random import random as _random
 from time import monotonic as _monotonic
-from typing import Any, Generic, TypeVar
+from typing import Any, Generic, TypeVar, overload
 
 from pydantic import ValidationError
 
@@ -96,7 +96,7 @@ class _TACBuildBackoffError(RuntimeError):
     logs it as a one-line warning: the failure itself was already logged once."""
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, init=False)
 class TACConfigurationResult(Generic[ContextT]):
     """What the resolver returns for a known account.
 
@@ -104,12 +104,26 @@ class TACConfigurationResult(Generic[ContextT]):
         config: The account's `TACConfig`, or a dict of its fields. `account_sid`
             may be left out; the cache fills it in.
         context: Anything `configure_tac_instance` needs to set the TAC up, such
-            as the tenant's record from your database. `None` when the result
-            has no context.
+            as the tenant's record from your database. It may be left out only
+            when the context type allows `None`, and is then `None`.
     """
 
     config: TACConfig | Mapping[str, Any]
-    context: ContextT | None = None
+    context: ContextT
+
+    # Leaving context out types the result as one whose context may be None, so a
+    # configurer typed for a non-optional context can't be handed None.
+    @overload
+    def __init__(
+        self: TACConfigurationResult[_T | None], config: TACConfig | Mapping[str, Any]
+    ) -> None: ...
+
+    @overload
+    def __init__(self, config: TACConfig | Mapping[str, Any], context: ContextT) -> None: ...
+
+    def __init__(self, config: TACConfig | Mapping[str, Any], context: Any = None) -> None:
+        object.__setattr__(self, "config", config)
+        object.__setattr__(self, "context", context)
 
 
 @dataclass(frozen=True)
@@ -369,15 +383,18 @@ class TACInstanceCache(Generic[ContextT]):
         if self._closed:
             return
         self._closed = True
-        sweeper, self._sweeper = self._sweeper, None
-        if sweeper is not None:
-            sweeper.cancel()
-            await asyncio.gather(sweeper, return_exceptions=True)
         self._entries.clear()
         self._slots.clear()
         self._unknown_until.clear()
         self._failures.clear()
-        shutdown_analytics()
+        sweeper, self._sweeper = self._sweeper, None
+        try:
+            if sweeper is not None:
+                sweeper.cancel()
+                await asyncio.gather(sweeper, return_exceptions=True)
+        finally:
+            # The flush joins a thread for up to a few seconds; keep the loop free.
+            await asyncio.to_thread(shutdown_analytics)
 
     def _open_slot(self, account_sid: str) -> _Slot:
         generation = self._generations.get(account_sid, 0)

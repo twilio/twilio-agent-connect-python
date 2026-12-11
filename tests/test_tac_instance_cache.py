@@ -179,6 +179,29 @@ class TestBuilding:
         assert contexts == [None]
         await cache.shutdown()
 
+    def test_a_result_without_context_needs_a_context_type_that_allows_none(
+        self, tmp_path: Any
+    ) -> None:
+        mypy_api = pytest.importorskip("mypy.api")
+        source = tmp_path / "resolvers.py"
+        source.write_text(
+            "from tac import TACConfigurationResult\n"
+            "class Tenant: ...\n"
+            "def ok_none() -> TACConfigurationResult[None]:\n"
+            "    return TACConfigurationResult(config={})\n"
+            "def ok_optional() -> TACConfigurationResult[Tenant | None]:\n"
+            "    return TACConfigurationResult(config={})\n"
+            "def ok_given() -> TACConfigurationResult[Tenant]:\n"
+            "    return TACConfigurationResult(config={}, context=Tenant())\n"
+            "def missing() -> TACConfigurationResult[Tenant]:\n"
+            "    return TACConfigurationResult(config={})\n"
+        )
+        stdout, _, status = mypy_api.run(
+            ["--no-incremental", "--no-error-summary", "--config-file=", str(source)]
+        )
+        errors = [line for line in stdout.splitlines() if ": error:" in line]
+        assert status == 1 and len(errors) == 1 and "resolvers.py:10:" in errors[0]
+
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
         "result",
@@ -189,8 +212,17 @@ class TestBuilding:
             0,
             "",
             TACConfigurationResult(config="not a config"),
+            TACConfigurationResult(config=[]),
         ],
-        ids=["mapping", "tac-config", "false", "zero", "empty-string", "wrapper-bad-config"],
+        ids=[
+            "mapping",
+            "tac-config",
+            "false",
+            "zero",
+            "empty-string",
+            "wrapper-bad-config",
+            "wrapper-list-config",
+        ],
     )
     async def test_rejects_a_bare_config(self, clock: Any, result: Any) -> None:
         cache = create_tac_instance_cache(
@@ -455,6 +487,19 @@ class TestSignatureCheck:
         await get_verified(cache, SID_A, verify)
         assert seen == ["token-a"]
         assert len(configured.calls) == 1
+        await cache.shutdown()
+
+    @pytest.mark.asyncio
+    async def test_checks_the_auth_token_of_a_tac_config(self, clock: Any) -> None:
+        config = TACConfig(**base_config(account_sid=SID_A, auth_token="token-a"))
+        cache = create_tac_instance_cache(
+            get_tac_configuration_for_account_sid=lambda sid: wrapped(config),
+            configure_tac_instance=lambda tac, sid, ctx: None,
+        )
+        seen: list[str] = []
+        assert await cache.get_tac(SID_A, lambda token: seen.append(token) or False) is None
+        await get_verified(cache, SID_A, lambda token: token == "token-a")
+        assert seen == ["token-a"]
         await cache.shutdown()
 
     @pytest.mark.asyncio
@@ -890,6 +935,29 @@ class TestBuildFailures:
         clock.advance(1)
         del tenants.fail[SID_A]
         assert await cache.get_tac(SID_A) is not None
+        await cache.shutdown()
+
+    @pytest.mark.asyncio
+    async def test_keeps_the_backoff_of_a_replacement_build_when_an_invalidated_one_finishes_later(
+        self, clock: Any
+    ) -> None:
+        cache, tenants, _ = make_cache()
+        stale_gate = tenants.gate = asyncio.Event()
+        stale = asyncio.create_task(cache.get_tac(SID_A))
+        while not tenants.calls:
+            await asyncio.sleep(0)
+        cache.invalidate(SID_A)
+        tenants.gate = None
+        tenants.fail[SID_A] = RuntimeError("down")
+        with pytest.raises(RuntimeError, match="down"):
+            await cache.get_tac(SID_A)
+        del tenants.fail[SID_A]
+
+        stale_gate.set()
+        assert await stale is not None
+        with pytest.raises(RuntimeError, match="backing off"):
+            await cache.get_tac(SID_A)
+        assert tenants.calls == [SID_A, SID_A]
         await cache.shutdown()
 
     @pytest.mark.asyncio
@@ -1422,6 +1490,32 @@ class TestShutdown:
         flush.assert_called_once_with()
 
     @pytest.mark.asyncio
+    async def test_flushes_analytics_off_the_event_loop(self, clock: Any) -> None:
+        cache, _, _ = make_cache()
+        loop_thread = threading.current_thread()
+        flushed_on: list[threading.Thread] = []
+        with patch(
+            "tac.core.instance_cache.shutdown_analytics",
+            side_effect=lambda: flushed_on.append(threading.current_thread()),
+        ):
+            await cache.shutdown()
+        assert len(flushed_on) == 1 and flushed_on[0] is not loop_thread
+
+    @pytest.mark.asyncio
+    async def test_completes_when_cancelled_while_stopping_the_sweep(self, clock: Any) -> None:
+        cache, _, _ = make_cache()
+        await cache.warm([SID_A])
+        with patch("tac.core.instance_cache.shutdown_analytics") as flush:
+            stopping = asyncio.create_task(cache.shutdown())
+            await asyncio.sleep(0)
+            stopping.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await stopping
+            await cache.shutdown()
+        assert cache.size == 0
+        flush.assert_called_once_with()
+
+    @pytest.mark.asyncio
     async def test_forgets_every_tac_and_leaves_a_held_one_working(self, clock: Any) -> None:
         cache, _, _ = make_cache(configure=register_voice)
         a = await get(cache, SID_A)
@@ -1442,6 +1536,17 @@ class TestOptions:
             ({"max_tenants": math.nan}, "max_tenants must be an integer of at least 1"),
             ({"max_tenants": math.inf}, "max_tenants must be an integer of at least 1"),
             ({"max_tenants": True}, "max_tenants must be an integer of at least 1"),
+            ({"max_tenants": None}, "max_tenants must be an integer of at least 1"),
+            ({"idle_timeout_seconds": None}, "idle_timeout_seconds must be a positive number"),
+            (
+                {"unknown_account_ttl_seconds": None},
+                "unknown_account_ttl_seconds must be a non-negative number",
+            ),
+            (
+                {"sweep_interval_seconds": None},
+                "sweep_interval_seconds must be a positive number of at most "
+                "2147483647 milliseconds",
+            ),
             ({"idle_timeout_seconds": 0}, "idle_timeout_seconds must be a positive number"),
             ({"idle_timeout_seconds": math.nan}, "idle_timeout_seconds must be a positive number"),
             ({"idle_timeout_seconds": math.inf}, "idle_timeout_seconds must be a positive number"),

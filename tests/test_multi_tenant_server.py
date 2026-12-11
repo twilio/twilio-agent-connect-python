@@ -1026,6 +1026,55 @@ class TestWithInstanceCache:
         finally:
             await cache.shutdown()
 
+    def test_logs_the_caches_backoff_rejection_as_a_one_line_warning_on_http_and_websocket(
+        self,
+    ) -> None:
+        def configure(tac: TAC, sid: str, context: object) -> None:
+            raise RuntimeError("agent setup failed")
+
+        cache = create_tac_instance_cache(
+            get_tac_configuration_for_account_sid=lambda sid: TACConfigurationResult(
+                config=tenant_config(sid)
+            ),
+            configure_tac_instance=configure,
+            build_retry_initial_backoff_seconds=60,
+        )
+        server = TACFastAPIServer(get_tac=cache.get_tac, config=TACServerConfig())
+        params = call_params(SID_A)
+        headers = {
+            "content-type": "application/x-www-form-urlencoded",
+            "X-Twilio-Signature": form_signature(TOKEN_A, f"{BASE}/twiml", params),
+        }
+        ws_headers = {
+            "x-twilio-signature": ws_signature(TOKEN_A, "ws://test/ws", {"accountSid": SID_A})
+        }
+
+        def messages(records: list[logging.LogRecord], message: str) -> list[Any]:
+            return [r for r in records if r.getMessage() == message]
+
+        with _capture_tac_logs() as records, TestClient(server.app, base_url=BASE) as client:
+            failed = client.post("/twiml", content=urlencode(params), headers=headers)
+            assert failed.status_code == 503
+            assert len(messages(records, "TAC lookup failed")) == 1
+            assert messages(records, "TAC build backing off") == []
+
+            rejected = client.post("/twiml", content=urlencode(params), headers=headers)
+            assert rejected.status_code == 503
+            [backing_off] = messages(records, "TAC build backing off")
+            assert backing_off.levelno == logging.WARNING
+            assert backing_off.account_sid == SID_A
+            assert backing_off.error.startswith(
+                f"TAC build for {SID_A} failed recently; backing off"
+            )
+            assert not backing_off.exc_info and not backing_off.exc_text
+
+            with pytest.raises(WebSocketDisconnect) as closed:
+                with client.websocket_connect(f"/ws?accountSid={SID_A}", headers=ws_headers):
+                    pass
+            assert closed.value.code == 1011
+            assert len(messages(records, "TAC build backing off")) == 2
+            assert len(messages(records, "TAC lookup failed")) == 1
+
     def test_builds_no_tac_for_a_forged_websocket(self) -> None:
         cache, built = self._voice_cache()
         server = TACFastAPIServer(get_tac=cache.get_tac, config=TACServerConfig())
