@@ -1,6 +1,7 @@
 """Tests for ``create_tac_instance_cache``."""
 
 import asyncio
+import concurrent.futures
 import logging
 import math
 import threading
@@ -1516,6 +1517,35 @@ class TestShutdown:
         flush.assert_called_once_with()
 
     @pytest.mark.asyncio
+    async def test_still_flushes_when_cancelled_before_the_flush_starts(self, clock: Any) -> None:
+        cache, _, _ = make_cache()
+        flushed = threading.Event()
+        release = threading.Event()
+        with (
+            patch(
+                "tac.core.instance_cache.shutdown_analytics",
+                side_effect=flushed.set,
+            ),
+            concurrent.futures.ThreadPoolExecutor(max_workers=1) as executor,
+        ):
+            asyncio.get_running_loop().set_default_executor(executor)
+            busy = asyncio.get_running_loop().run_in_executor(None, release.wait)
+            while executor._work_queue.qsize() != 0:
+                await asyncio.sleep(0)
+            stopping = asyncio.create_task(cache.shutdown())
+            while executor._work_queue.qsize() == 0:
+                await asyncio.sleep(0)
+            stopping.cancel()
+            # Let the cancellation reach the queued flush before the worker frees up.
+            for _ in range(3):
+                await asyncio.sleep(0)
+            release.set()
+            with pytest.raises(asyncio.CancelledError):
+                await stopping
+            await busy
+        assert flushed.is_set()
+
+    @pytest.mark.asyncio
     async def test_forgets_every_tac_and_leaves_a_held_one_working(self, clock: Any) -> None:
         cache, _, _ = make_cache(configure=register_voice)
         a = await get(cache, SID_A)
@@ -1576,7 +1606,7 @@ class TestOptions:
                     "build_retry_initial_backoff_seconds",
                     "build_retry_max_backoff_seconds",
                 )
-                for value in (0, -1, math.nan, math.inf)
+                for value in (0, -1, math.nan, math.inf, None)
             ),
             (
                 {

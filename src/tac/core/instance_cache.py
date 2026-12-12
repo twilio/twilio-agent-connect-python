@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import enum
 import inspect
 import math
 from collections.abc import Awaitable, Callable, Iterable, Mapping
@@ -64,12 +65,32 @@ def _positive(name: str, value: object) -> float:
     return float(value)  # type: ignore[arg-type]
 
 
-def _resolve_backoff(initial: float | None, maximum: float | None) -> tuple[float, float]:
+class _Unset(enum.Enum):
+    """Marks an option left out, so an explicit `None` is still rejected."""
+
+    UNSET = enum.auto()
+
+    def __repr__(self) -> str:
+        return "<unset>"
+
+
+_UNSET = _Unset.UNSET
+
+
+def _resolve_backoff(
+    given_initial: float | _Unset, given_maximum: float | _Unset
+) -> tuple[float, float]:
     """An unset value moves only to resolve a conflict with the one that was set."""
-    if initial is not None:
-        initial = _positive("build_retry_initial_backoff_seconds", initial)
-    if maximum is not None:
-        maximum = _positive("build_retry_max_backoff_seconds", maximum)
+    initial = (
+        None
+        if given_initial is _UNSET
+        else _positive("build_retry_initial_backoff_seconds", given_initial)
+    )
+    maximum = (
+        None
+        if given_maximum is _UNSET
+        else _positive("build_retry_max_backoff_seconds", given_maximum)
+    )
     if initial is not None and maximum is not None and initial > maximum:
         raise ValueError(
             "build_retry_initial_backoff_seconds must not be greater than "
@@ -211,8 +232,8 @@ class TACInstanceCache(Generic[ContextT]):
         max_tenants: int = 500,
         idle_timeout_seconds: float = 30 * 60,
         unknown_account_ttl_seconds: float = 60,
-        build_retry_initial_backoff_seconds: float | None = None,
-        build_retry_max_backoff_seconds: float | None = None,
+        build_retry_initial_backoff_seconds: float | _Unset = _UNSET,
+        build_retry_max_backoff_seconds: float | _Unset = _UNSET,
         sweep_interval_seconds: float = 60,
     ) -> None:
         if not callable(get_tac_configuration_for_account_sid):
@@ -394,7 +415,13 @@ class TACInstanceCache(Generic[ContextT]):
                 await asyncio.gather(sweeper, return_exceptions=True)
         finally:
             # The flush joins a thread for up to a few seconds; keep the loop free.
-            await asyncio.to_thread(shutdown_analytics)
+            # Shielded: a cancel could drop it while queued, and `_closed` blocks a retry.
+            flush = asyncio.ensure_future(asyncio.to_thread(shutdown_analytics))
+            try:
+                await asyncio.shield(flush)
+            except asyncio.CancelledError:
+                await asyncio.shield(flush)
+                raise
 
     def _open_slot(self, account_sid: str) -> _Slot:
         generation = self._generations.get(account_sid, 0)
@@ -610,8 +637,8 @@ def create_tac_instance_cache(
     max_tenants: int = 500,
     idle_timeout_seconds: float = 30 * 60,
     unknown_account_ttl_seconds: float = 60,
-    build_retry_initial_backoff_seconds: float | None = None,
-    build_retry_max_backoff_seconds: float | None = None,
+    build_retry_initial_backoff_seconds: float | _Unset = _UNSET,
+    build_retry_max_backoff_seconds: float | _Unset = _UNSET,
     sweep_interval_seconds: float = 60,
 ) -> TACInstanceCache[ContextT]:
     """Create a cache that builds one TAC per Twilio account, on demand.
