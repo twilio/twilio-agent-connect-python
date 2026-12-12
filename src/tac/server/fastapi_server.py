@@ -20,7 +20,7 @@ from tac.channels.base import BaseChannel
 from tac.channels.websocket_protocol import WebSocketDisconnectError
 from tac.context.base import error_log_fields
 from tac.core.config import CALL_EVENT_KINDS, TACConfig
-from tac.core.instance_cache import SignatureCheck
+from tac.core.instance_cache import SignatureCheck, _TACBuildBackoffError
 from tac.core.logging import _configure_tac_logger_once, get_logger, log_context
 from tac.core.tac import TAC
 from tac.models.voice import TwiMLRequest
@@ -442,6 +442,9 @@ class TACFastAPIServer:
         try:
             result = self.get_tac(account_sid, verify)
             tac = await result if inspect.isawaitable(result) else result
+        except _TACBuildBackoffError as e:
+            logger.warning("TAC build backing off", account_sid=account_sid, error=str(e))
+            return _UNAVAILABLE
         except Exception as e:
             logger.error("TAC lookup failed", account_sid=account_sid, **error_log_fields(e))
             return _UNAVAILABLE

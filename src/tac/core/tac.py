@@ -216,8 +216,9 @@ class TAC:
         """Mark this TAC busy until the returned function is called.
 
         A multi-tenant server holds one for each request and each open voice
-        WebSocket, so the instance cache never evicts a TAC in use. Calling
-        the release more than once has no effect.
+        WebSocket, so the instance cache never evicts a TAC in use. Call it
+        yourself only for work you run outside the server. Calling the
+        release more than once has no effect.
         """
         self._open_activities += 1
         released = False
