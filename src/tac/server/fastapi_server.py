@@ -152,9 +152,12 @@ class TACFastAPIServer:
                 async. It is passed `verify(auth_token)`, which checks the request's
                 signature; call it before building a TAC. Each TAC must have its
                 channels registered (`TAC.register_channel`).
-                `create_tac_instance_cache` builds one that does both. The server
-                tags each TAC's callback URLs with `accountSid`, and its log
-                records with `account_sid` from its first request on.
+                `create_tac_instance_cache` builds one that does both, and tags
+                each TAC's callback URLs with `accountSid` from the start. The
+                server tags a TAC from your own `get_tac` from its first request,
+                so URLs it builds before that, such as a cold outbound call, carry
+                no `accountSid`. It also tags its log records with `account_sid`
+                from its first request on.
             voice_websocket_path: Multi-tenant voice WebSocket path, shared by every
                 tenant. Defaults to `TACConfig`'s default.
             voice_action_path: Multi-tenant ConversationRelay action path.
@@ -162,7 +165,8 @@ class TACFastAPIServer:
 
         Raises:
             ValueError: Neither or both of `tac` and `get_tac` given, channels or
-                voice paths passed in the wrong mode, or an invalid voice path.
+                voice paths passed in the wrong mode, a channel built for another
+                TAC, or an invalid voice path.
             TypeError: `get_tac` is not callable.
         """
         if (tac is None) == (get_tac is None):
@@ -229,6 +233,8 @@ class TACFastAPIServer:
         if self.voice_channel:
             self.webhook_channels.append(self.voice_channel)
         self.webhook_channels.extend(self.messaging_channels)
+        if any(channel.tac is not tac for channel in self.webhook_channels):
+            raise ValueError("Channel was built for another TAC instance")
 
         self.app = app if app is not None else FastAPI(title="TAC Server")
         self._register_routes(self.app, tac)

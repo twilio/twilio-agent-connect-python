@@ -235,8 +235,7 @@ class TestCallEventRoutes:
     def _client(self, channel: object) -> object:
         from fastapi.testclient import TestClient
 
-        tac = TAC(get_test_config())
-        server = self._server(tac, channel)
+        server = self._server(channel.tac, channel)  # type: ignore[attr-defined]
         return TestClient(server.app)  # type: ignore[attr-defined]
 
     def test_all_three_routes_registered_at_configured_paths(self) -> None:

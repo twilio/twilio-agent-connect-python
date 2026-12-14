@@ -98,9 +98,55 @@ class TestAccountSidInCallbackUrls:
 
     def test_keeps_blank_query_params_when_tagging(self) -> None:
         config = make_config(tagged=True)
-        assert config.tag_callback_url("wss://agents.example.com/ws?flag=&mode=voice") == (
+        assert config._tag_callback_url("wss://agents.example.com/ws?flag=&mode=voice") == (
             f"wss://agents.example.com/ws?flag=&mode=voice&accountSid={ACCOUNT_SID}"
         )
+
+    def test_replaces_account_sid_in_place(self) -> None:
+        config = make_config(tagged=True)
+        assert config._tag_callback_url(
+            "wss://agents.example.com/ws?accountSid=AC1&mode=voice"
+        ) == (f"wss://agents.example.com/ws?accountSid={ACCOUNT_SID}&mode=voice")
+
+    def test_leaves_host_port_path_and_fragment_as_written(self) -> None:
+        config = make_config(tagged=True)
+        assert config._tag_callback_url("wss://Agents.Example.com:443/a%7Eb/ws?x=a%20b&flag#f") == (
+            f"wss://Agents.Example.com:443/a%7Eb/ws?x=a%20b&flag&accountSid={ACCOUNT_SID}#f"
+        )
+
+    @pytest.mark.parametrize(
+        ("url", "tagged"),
+        [
+            ("wss://agents.example.com/ws", "wss://agents.example.com/ws?accountSid={sid}"),
+            ("wss://agents.example.com/ws?", "wss://agents.example.com/ws?accountSid={sid}"),
+            ("wss://agents.example.com/ws#", "wss://agents.example.com/ws?accountSid={sid}#"),
+            ("wss://agents.example.com/ws?#f", "wss://agents.example.com/ws?accountSid={sid}#f"),
+            (
+                "wss://agents.example.com/ws?a=1#f?accountSid=AC1",
+                "wss://agents.example.com/ws?a=1&accountSid={sid}#f?accountSid=AC1",
+            ),
+            (
+                "wss://agents.example.com/ws?accountSid&a=1",
+                "wss://agents.example.com/ws?accountSid={sid}&a=1",
+            ),
+            (
+                "wss://agents.example.com/ws?a=1&accountSid=AC1&b=2&accountSid=AC2",
+                "wss://agents.example.com/ws?a=1&accountSid={sid}&b=2",
+            ),
+            (
+                "wss://agents.example.com/ws?accountsid=AC1&a=1&&b",
+                "wss://agents.example.com/ws?accountsid=AC1&a=1&&b&accountSid={sid}",
+            ),
+        ],
+    )
+    def test_changes_only_the_account_sid_in_the_query(self, url: str, tagged: str) -> None:
+        config = make_config(tagged=True)
+        assert config._tag_callback_url(url) == tagged.format(sid=ACCOUNT_SID)
+
+    def test_leaves_the_url_unchanged_when_tagging_is_off(self) -> None:
+        config = make_config()
+        url = "wss://Agents.Example.com/ws?x=a%20b&accountSid=AC1#f"
+        assert config._tag_callback_url(url) == url
 
     def test_returns_none_for_call_event_urls_without_a_public_domain(self) -> None:
         config = make_config(tagged=True, voice_public_domain=None)

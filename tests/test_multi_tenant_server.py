@@ -163,6 +163,16 @@ class TestConstruction:
         with pytest.raises(ValueError, match="register_channel"):
             make_server(Tenants(), messaging_channels=[])
 
+    def test_rejects_single_tenant_channels_built_for_another_tac(self) -> None:
+        tac = make_tac(SID_A, voice=False)
+        other = make_tac(SID_B, voice=False, sms=True)
+        with pytest.raises(ValueError, match="Channel was built for another TAC instance"):
+            TACFastAPIServer(tac=tac, voice_channel=VoiceChannel(other), config=TACServerConfig())
+        with pytest.raises(ValueError, match="Channel was built for another TAC instance"):
+            TACFastAPIServer(
+                tac=tac, messaging_channels=[SMSChannel(other)], config=TACServerConfig()
+            )
+
     def test_rejects_a_get_tac_that_is_not_callable(self) -> None:
         with pytest.raises(TypeError, match="get_tac"):
             TACFastAPIServer(get_tac="nope", config=TACServerConfig())  # type: ignore[arg-type]

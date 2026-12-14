@@ -3,7 +3,6 @@
 import os
 import re
 from typing import Literal, get_args
-from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 
 from pydantic import (
     BaseModel,
@@ -422,22 +421,32 @@ class TACConfig(BaseModel):
         domain = self.voice_callback_domain
         if not domain:
             return None
-        return self.tag_callback_url(f"https://{domain}{self.call_event_path(kind)}")
+        return self._tag_callback_url(f"https://{domain}{self.call_event_path(kind)}")
 
-    def tag_callback_url(self, url: str) -> str:
-        """`url` with `accountSid` added when this TAC is served by a multi-tenant server.
+    def _tag_callback_url(self, url: str) -> str:
+        """`url` with `accountSid` set when this TAC is served by a multi-tenant server.
 
         The voice WebSocket upgrade carries no Account SID in a body, so the
-        URL is how that server routes it.
+        URL is how that server routes it. Only the query changes: the first
+        `accountSid` parameter is replaced in place and any others are dropped,
+        else `accountSid` is appended. Everything else stays exactly as written.
         """
         if not self._account_sid_in_callback_urls:
             return url
-        parts = urlsplit(url)
-        query = [
-            (k, v) for k, v in parse_qsl(parts.query, keep_blank_values=True) if k != "accountSid"
-        ]
-        query.append(("accountSid", self.account_sid))
-        return urlunsplit(parts._replace(query=urlencode(query)))
+        before_fragment, hash_mark, fragment = url.partition("#")
+        base, _, query = before_fragment.partition("?")
+        tag = f"accountSid={self.account_sid}"
+        segments: list[str] = []
+        tagged = False
+        for segment in query.split("&") if query else []:
+            if segment.split("=", 1)[0] != "accountSid":
+                segments.append(segment)
+            elif not tagged:
+                segments.append(tag)
+                tagged = True
+        if not tagged:
+            segments.append(tag)
+        return f"{base}?{'&'.join(segments)}{hash_mark}{fragment}"
 
     @field_validator("voice_public_domain", "instance_public_domain", mode="before")
     @classmethod
