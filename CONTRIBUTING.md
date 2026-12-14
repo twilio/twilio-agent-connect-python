@@ -126,6 +126,7 @@ These tests run in CI with the rest of `make test`:
 
 - **Signature validation**
   - `tests/test_webhook_validation.py` - `TestValidateTwilioWebhook` (form and JSON bodies; a forged JSON body and a JSON body without `bodySHA256` are rejected), `TestBuildHttpSignatureDependency` (a missing or invalid signature, or a non-UTF-8 body, gets 403), `TestBuildWebsocketSignatureDependency` (a missing or invalid signature closes with 1008), and the URL reconstruction behind proxies the signature is checked against (`TestBuildUrl`, `TestBuildWebsocketUrlAndParams`).
+  - `tests/test_multi_tenant_server.py` - `TestWithInstanceCache` (a forged request or WebSocket builds no TAC; a forged request for a tenant whose config is invalid gets 403, not 503; a tenant with a missing or non-string auth token gets 403 and builds nothing) and `tests/test_tac_instance_cache.py` (`test_a_forged_request_for_an_invalid_config_builds_nothing_and_does_not_back_off`, `test_a_checked_request_with_no_string_auth_token_is_not_verified`).
   - `tests/test_server.py` - `TestSignatureValidation` (the conversation webhook, TwiML, ConversationRelay action and Conversation Intelligence routes and the voice WebSocket reject unsigned requests) and `TestCallEventRoutes::test_rejects_missing_signature` (call status, AMD and recording callbacks).
 - **Log hygiene and redaction**
   - `tests/test_redaction.py` - the mask helpers, `redact_twiml_parameters`, and the formatter safety net (`TestLogOutputRedaction`, `TestFormatterSafetyNet`).

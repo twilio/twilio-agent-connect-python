@@ -279,6 +279,24 @@ class TestInboundCallTwiml:
         assert failed[0].exc_text and "db down" in failed[0].exc_text
 
     @pytest.mark.asyncio
+    async def test_logs_a_backoff_rejection_as_a_one_line_warning(self) -> None:
+        from tac.core.instance_cache import _TACBuildBackoffError
+
+        message = f"TAC build for {SID_A} failed recently; backing off for 750 ms"
+        tenants = Tenants(make_tac(SID_A))
+        tenants.errors[SID_A] = _TACBuildBackoffError(message)
+        server = make_server(tenants)
+        with _capture_tac_logs() as records:
+            response = await post_form(server, "/twiml", call_params(SID_A), TOKEN_A)
+        assert response.status_code == 503
+        backing_off: Any = next(r for r in records if r.getMessage() == "TAC build backing off")
+        assert backing_off.levelno == logging.WARNING
+        assert backing_off.account_sid == SID_A
+        assert backing_off.error == message
+        assert not backing_off.exc_info and not backing_off.exc_text
+        assert not [r for r in records if r.getMessage() == "TAC lookup failed"]
+
+    @pytest.mark.asyncio
     async def test_logs_a_failed_api_call_in_get_tac_without_its_content(self) -> None:
         tenants = Tenants(make_tac(SID_A))
         tenants.errors[SID_A] = http_failure()
@@ -943,7 +961,7 @@ class TestWithInstanceCache:
 
         cache = create_tac_instance_cache(
             get_tac_configuration_for_account_sid=lambda sid: (
-                tenant_config(sid) if sid in TOKENS else None
+                TACConfigurationResult(config=tenant_config(sid)) if sid in TOKENS else None
             ),
             configure_tac_instance=configure,
         )
@@ -965,6 +983,97 @@ class TestWithInstanceCache:
             assert built == [SID_A]
         finally:
             await cache.shutdown()
+
+    @pytest.mark.asyncio
+    async def test_a_forged_request_for_a_tenant_with_an_invalid_config_gets_403(self) -> None:
+        cache = create_tac_instance_cache(
+            get_tac_configuration_for_account_sid=lambda sid: TACConfigurationResult(
+                config={"auth_token": TOKEN_A}
+            ),
+            configure_tac_instance=lambda tac, sid, ctx: None,
+        )
+        server = TACFastAPIServer(get_tac=cache.get_tac, config=TACServerConfig())
+        try:
+            forged = await post_form(server, "/twiml", call_params(SID_A), TOKEN_B)
+            assert forged.status_code == 403
+            assert cache.size == 0
+        finally:
+            await cache.shutdown()
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("token", [None, 123], ids=["missing", "not-a-string"])
+    async def test_a_tenant_with_no_string_auth_token_gets_403_and_builds_nothing(
+        self, token: Any
+    ) -> None:
+        built: list[str] = []
+
+        def resolve(sid: str) -> TACConfigurationResult[None]:
+            config = tenant_config(sid)
+            del config["auth_token"]
+            if token is not None:
+                config["auth_token"] = token
+            return TACConfigurationResult(config=config)
+
+        cache = create_tac_instance_cache(
+            get_tac_configuration_for_account_sid=resolve,
+            configure_tac_instance=lambda tac, sid, ctx: built.append(sid),
+        )
+        server = TACFastAPIServer(get_tac=cache.get_tac, config=TACServerConfig())
+        try:
+            response = await post_form(server, "/twiml", call_params(SID_A), TOKEN_A)
+            assert response.status_code == 403
+            assert built == [] and cache.size == 0
+        finally:
+            await cache.shutdown()
+
+    def test_logs_the_caches_backoff_rejection_as_a_one_line_warning_on_http_and_websocket(
+        self,
+    ) -> None:
+        def configure(tac: TAC, sid: str, context: object) -> None:
+            raise RuntimeError("agent setup failed")
+
+        cache = create_tac_instance_cache(
+            get_tac_configuration_for_account_sid=lambda sid: TACConfigurationResult(
+                config=tenant_config(sid)
+            ),
+            configure_tac_instance=configure,
+            build_retry_initial_backoff_seconds=60,
+        )
+        server = TACFastAPIServer(get_tac=cache.get_tac, config=TACServerConfig())
+        params = call_params(SID_A)
+        headers = {
+            "content-type": "application/x-www-form-urlencoded",
+            "X-Twilio-Signature": form_signature(TOKEN_A, f"{BASE}/twiml", params),
+        }
+        ws_headers = {
+            "x-twilio-signature": ws_signature(TOKEN_A, "ws://test/ws", {"accountSid": SID_A})
+        }
+
+        def messages(records: list[logging.LogRecord], message: str) -> list[Any]:
+            return [r for r in records if r.getMessage() == message]
+
+        with _capture_tac_logs() as records, TestClient(server.app, base_url=BASE) as client:
+            failed = client.post("/twiml", content=urlencode(params), headers=headers)
+            assert failed.status_code == 503
+            assert len(messages(records, "TAC lookup failed")) == 1
+            assert messages(records, "TAC build backing off") == []
+
+            rejected = client.post("/twiml", content=urlencode(params), headers=headers)
+            assert rejected.status_code == 503
+            [backing_off] = messages(records, "TAC build backing off")
+            assert backing_off.levelno == logging.WARNING
+            assert backing_off.account_sid == SID_A
+            assert backing_off.error.startswith(
+                f"TAC build for {SID_A} failed recently; backing off"
+            )
+            assert not backing_off.exc_info and not backing_off.exc_text
+
+            with pytest.raises(WebSocketDisconnect) as closed:
+                with client.websocket_connect(f"/ws?accountSid={SID_A}", headers=ws_headers):
+                    pass
+            assert closed.value.code == 1011
+            assert len(messages(records, "TAC build backing off")) == 2
+            assert len(messages(records, "TAC lookup failed")) == 1
 
     def test_builds_no_tac_for_a_forged_websocket(self) -> None:
         cache, built = self._voice_cache()
@@ -1015,6 +1124,7 @@ def test_exports_the_multi_tenant_surface() -> None:
     for name in (
         "TACConfigurationResult",
         "TACInstanceCache",
+        "TACInstanceCacheWarmFailure",
         "TACInstanceCacheWarmResult",
         "create_tac_instance_cache",
     ):
