@@ -184,12 +184,12 @@ class TAC:
         """Register a channel built for this TAC, so a server can find it.
 
         A multi-tenant `TACFastAPIServer` serves each account's requests with
-        the channels registered on that account's TAC. Registering the same
-        channel again does nothing.
+        the channels registered on that account's TAC. A different channel of
+        the same kind replaces the registered one. Registering the same channel
+        again does nothing.
 
         Raises:
-            ValueError: If the channel was built for another TAC, or another
-                channel of the same kind is already registered.
+            ValueError: If the channel was built for another TAC.
         """
         if channel.tac is not self:
             raise ValueError("Channel was built for another TAC instance")
@@ -200,7 +200,7 @@ class TAC:
         if existing is channel:
             return
         if existing is not None:
-            raise ValueError(f"A {name} channel is already registered on this TAC")
+            self.logger.info("Replacing existing channel registration", channel=name.lower())
         self._channels[name] = channel
 
     def get_channel(self, name: str) -> "BaseChannel | None":

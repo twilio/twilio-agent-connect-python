@@ -148,7 +148,7 @@ class TestBuilding:
     async def test_turns_on_account_sid_tagging(self, clock: Any) -> None:
         cache, _, _ = make_cache()
         tac = await get(cache, SID_A)
-        assert tac.config.tag_callback_url("wss://agents.example.com/ws") == (
+        assert tac.config._tag_callback_url("wss://agents.example.com/ws") == (
             f"wss://agents.example.com/ws?accountSid={SID_A}"
         )
         await cache.shutdown()
@@ -165,8 +165,8 @@ class TestBuilding:
             configure_tac_instance=lambda tac, sid, ctx: None,
         )
         tac = await get(cache, SID_A)
-        assert "accountSid=" in tac.config.tag_callback_url("wss://agents.example.com/ws")
-        assert "accountSid=" not in app_config.tag_callback_url("wss://agents.example.com/ws")
+        assert "accountSid=" in tac.config._tag_callback_url("wss://agents.example.com/ws")
+        assert "accountSid=" not in app_config._tag_callback_url("wss://agents.example.com/ws")
         await cache.shutdown()
 
     @pytest.mark.asyncio

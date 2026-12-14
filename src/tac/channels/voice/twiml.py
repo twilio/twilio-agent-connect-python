@@ -48,5 +48,5 @@ class TwiMLBuilderBase:
             return None
         url = f"wss://{domain}{self.tac_config.voice_websocket_path}"
         if self._websocket_url_takes_query:
-            url = self.tac_config.tag_callback_url(url)
+            url = self.tac_config._tag_callback_url(url)
         return url

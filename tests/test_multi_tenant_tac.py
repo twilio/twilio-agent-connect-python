@@ -1,6 +1,8 @@
 """Tests for the TAC channel registry and activity tracking used by multi-tenant serving."""
 
+import logging
 from collections.abc import Iterator
+from typing import Any
 
 import pytest
 
@@ -65,8 +67,10 @@ class TestChannelRegistry:
         voice = VoiceChannel(tac, config=config)
         tac.register_channel(voice)
         assert tac.get_channel("VOICE") is voice
-        with pytest.raises(ValueError, match="already registered"):
-            tac.register_channel(VoiceChannel(tac))
+        relay = VoiceChannel(tac)
+        tac.register_channel(relay)
+        assert tac.get_channel("VOICE") is relay
+        assert tac.channels == (relay,)
 
     def test_registering_the_same_channel_twice_is_a_no_op(self) -> None:
         tac = make_tac()
@@ -75,11 +79,28 @@ class TestChannelRegistry:
         tac.register_channel(sms)
         assert tac.channels == (sms,)
 
-    def test_rejects_a_second_channel_of_the_same_kind(self) -> None:
+    def test_replaces_a_second_channel_of_the_same_kind(self) -> None:
         tac = make_tac()
-        tac.register_channel(SMSChannel(tac))
-        with pytest.raises(ValueError, match="already registered"):
-            tac.register_channel(SMSChannel(tac))
+        first = SMSChannel(tac)
+        second = SMSChannel(tac)
+        voice = VoiceChannel(tac)
+        tac.register_channel(first)
+        tac.register_channel(voice)
+        records: list[logging.LogRecord] = []
+        handler = logging.Handler()
+        handler.emit = records.append  # type: ignore[method-assign]
+        logging.getLogger("tac").addHandler(handler)
+        try:
+            tac.register_channel(second)
+        finally:
+            logging.getLogger("tac").removeHandler(handler)
+        assert tac.get_channel("SMS") is second
+        assert tac.channels == (second, voice)
+        replacing: Any = next(
+            r for r in records if r.getMessage() == "Replacing existing channel registration"
+        )
+        assert replacing.levelno == logging.INFO
+        assert replacing.channel == "sms"
 
     def test_rejects_a_channel_built_for_another_tac(self) -> None:
         tac = make_tac()
