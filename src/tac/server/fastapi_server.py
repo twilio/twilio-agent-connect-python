@@ -13,7 +13,7 @@ import asyncio
 import inspect
 import json
 import re
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from typing import TYPE_CHECKING, Any, TypeAlias, cast
 
 from tac.channels.base import BaseChannel
@@ -34,6 +34,7 @@ try:
     import uvicorn
     from fastapi import Depends, FastAPI, Request, WebSocket, WebSocketDisconnect
     from fastapi.responses import JSONResponse, Response
+    from starlette.datastructures import FormData
     from twilio.request_validator import RequestValidator
 
     from tac.server.signature_validation import (
@@ -60,11 +61,33 @@ nothing. `TACInstanceCache.get_tac` does.
 """
 
 
-_ACCOUNT_SID_PATTERN = re.compile(r"^AC[0-9a-fA-F]{32}$")
+_ACCOUNT_SID_PATTERN = re.compile(r"AC[0-9a-fA-F]{32}")
 _VOICE_PATH_FIELDS = ("voice_websocket_path", "voice_action_path", "voice_call_event_path")
-_FORBIDDEN_BODY = {"detail": "Invalid Twilio signature"}
+_FORBIDDEN_BODY = {"error": "Invalid webhook signature"}
+_INTERNAL_ERROR_BODY = {"error": "Internal server error"}
 _UNAVAILABLE = "unavailable"
 _WRONG_ACCOUNT = "wrong-account"
+
+
+async def _cintel_response(tac: TAC, request: Request) -> Response:
+    """Answer a Conversation Intelligence webhook for `tac`, in either server mode."""
+    if tac.ci_processor is None:
+        return JSONResponse(
+            content={
+                "error": "Conversation Intelligence is not enabled",
+                "message": (
+                    "Set CONVERSATION_INTELLIGENCE_CONFIGURATION_ID and "
+                    "conversation_configuration_id to enable CI processing"
+                ),
+            },
+            status_code=400,
+        )
+    try:
+        result = await tac.process_cintel_event(await request.json())
+    except Exception as e:
+        logger.error("CI webhook error", **error_log_fields(e))
+        return JSONResponse(content=_INTERNAL_ERROR_BODY, status_code=500)
+    return JSONResponse(content=result.model_dump())
 
 
 class FastAPIWebSocketAdapter:
@@ -201,8 +224,11 @@ class TACFastAPIServer:
                 for field, value in voice_paths.items()
             }
             for field, path in self.voice_paths.items():
-                if not path.startswith("/"):
-                    raise ValueError(f"{field} must start with '/', got {path!r}.")
+                if not path.startswith("/") or path != path.strip():
+                    raise ValueError(
+                        f"{field} must start with '/' and have no surrounding whitespace, "
+                        f"got {path!r}."
+                    )
             self._validate_call_event_paths(
                 self.voice_paths["voice_call_event_path"], self.voice_paths["voice_action_path"]
             )
@@ -432,11 +458,9 @@ class TACFastAPIServer:
         if config.cintel_webhook_path is not None:
 
             @app.post(config.cintel_webhook_path, dependencies=[Depends(http_sig)])
-            async def cintel_webhook(request: Request) -> JSONResponse:
+            async def cintel_webhook(request: Request) -> Response:
                 """Handle Conversation Intelligence webhook events."""
-                payload = await request.json()
-                result = await tac.process_cintel_event(payload)
-                return JSONResponse(content=result.model_dump())
+                return await _cintel_response(tac, request)
 
     # ------------------------------------------------------------------ multi-tenant
 
@@ -476,51 +500,82 @@ class TACFastAPIServer:
                 return field
         return None
 
+    async def _read_body(self, request: Request) -> str | FormData | Response:
+        """The request body: the raw text of a JSON object, or the form.
+
+        Only form and JSON bodies are accepted, and both are checked before any
+        tenant lookup, so junk never reaches `get_tac`.
+        """
+        content_type = request.headers.get("content-type")
+        media_type = content_type.split(";")[0].strip().lower() if content_type else None
+        raw = await request.body()
+        if media_type == "application/x-www-form-urlencoded" or (media_type is None and not raw):
+            return await request.form()
+        if media_type != "application/json":
+            logger.warning("Unsupported Content-Type", path=request.url.path)
+            return JSONResponse(content={"error": "Unsupported Content-Type"}, status_code=415)
+        try:
+            text = raw.decode("utf-8")
+            payload = json.loads(text)
+        except ValueError:
+            logger.warning("Invalid JSON body", path=request.url.path)
+            return JSONResponse(content={"error": "Invalid JSON body"}, status_code=400)
+        if not isinstance(payload, dict):
+            logger.warning("Webhook payload must be a JSON object", path=request.url.path)
+            return JSONResponse(
+                content={"error": "Webhook payload must be a JSON object"}, status_code=400
+            )
+        return text
+
     async def _authorize(self, request: Request) -> tuple[TAC, str] | Response:
         """Find the request's tenant and check the signature with its auth token."""
-        body: str | dict[str, str]
-        body_sid: str | None = None
-        if "application/x-www-form-urlencoded" in request.headers.get("content-type", ""):
-            form = await request.form()
-            body = {k: v for k, v in form.items() if isinstance(v, str)}
-            body_sid = body.get("AccountSid")
-        else:
-            try:
-                body = (await request.body()).decode("utf-8")
-                payload = json.loads(body)
-            except (UnicodeDecodeError, ValueError):
-                body, payload = "", None
-            if isinstance(payload, dict):
-                data = payload.get("data")
-                candidates = [
-                    data.get("accountId") if isinstance(data, dict) else None,
-                    payload.get("accountId"),
-                ]
-                body_sid = next((c for c in candidates if isinstance(c, str)), None)
+        body = await self._read_body(request)
+        if isinstance(body, Response):
+            return body
 
-        query_sid = request.query_params.get("accountSid")
+        def reject(status_code: int, reason: str) -> Response:
+            logger.warning(reason, path=request.url.path)
+            content = _FORBIDDEN_BODY if status_code == 403 else {"error": reason}
+            return JSONResponse(content=content, status_code=status_code)
+
+        signed: str | dict[str, str]
+        body_sids: Sequence[object]
+        if isinstance(body, str):
+            signed = body
+            payload = json.loads(body)
+            data = payload.get("data")
+            candidates = [
+                data.get("accountId") if isinstance(data, dict) else None,
+                payload.get("accountId"),
+            ]
+            body_sids = [c for c in candidates if isinstance(c, str)][:1]
+        else:
+            signed = {k: v for k, v in body.items() if isinstance(v, str)}
+            body_sids = body.getlist("AccountSid")
+
+        query_sids = request.query_params.getlist("accountSid")
+        if len(query_sids) > 1 or len(body_sids) > 1:
+            return reject(400, "Missing or invalid Account SID")
+        query_sid = query_sids[0] if query_sids else None
+        body_sid = body_sids[0] if body_sids and isinstance(body_sids[0], str) else None
         if query_sid is not None and body_sid is not None and query_sid != body_sid:
-            logger.warning("Account SID in query and body differ", path=request.url.path)
-            return JSONResponse(content=_FORBIDDEN_BODY, status_code=403)
+            return reject(403, "Account SID in query and body differ")
         account_sid = query_sid if query_sid is not None else body_sid
-        if account_sid is None or not _ACCOUNT_SID_PATTERN.match(account_sid):
-            logger.warning("Missing or invalid Account SID", path=request.url.path)
-            return JSONResponse(
-                content={"error": "Missing or invalid Account SID"}, status_code=400
-            )
+        if account_sid is None or not _ACCOUNT_SID_PATTERN.fullmatch(account_sid):
+            return reject(400, "Missing or invalid Account SID")
 
         checked: dict[str, bool] = {}
 
         def verify(auth_token: str) -> bool:
             if auth_token not in checked:
-                checked[auth_token] = validate_twilio_webhook(request, auth_token, body)
+                checked[auth_token] = validate_twilio_webhook(request, auth_token, signed)
             return checked[auth_token]
 
         tac = await self._look_up_tenant(account_sid, verify)
         if tac == _UNAVAILABLE:
             return JSONResponse(content={"error": "Service unavailable"}, status_code=503)
         if tac == _WRONG_ACCOUNT:
-            return JSONResponse(content={"error": "Internal server error"}, status_code=500)
+            return JSONResponse(content=_INTERNAL_ERROR_BODY, status_code=500)
         signature_ok = tac is not None and verify(cast(TAC, tac).config.auth_token)
         if tac is None and False not in checked.values():
             logger.warning("Unknown account", account_sid=account_sid)
@@ -541,7 +596,7 @@ class TACFastAPIServer:
                 account_sid=account_sid,
                 field=mismatch,
             )
-            return JSONResponse(content={"error": "Internal server error"}, status_code=500)
+            return JSONResponse(content=_INTERNAL_ERROR_BODY, status_code=500)
         tac._enable_account_sid_in_callback_urls()
         tac._tag_logs_with_account_sid()
         return tac, account_sid
@@ -609,9 +664,7 @@ class TACFastAPIServer:
             async def handle(tac: TAC) -> Response:
                 webhook_data = await request.json()
                 token = request.headers.get("i-twilio-idempotency-token")
-                voice = voice_of(tac)
-                channels = ([voice] if voice else []) + [c for c in tac.channels if c is not voice]
-                for channel in channels:
+                for channel in tac.channels:
                     self._process_in_background(tac, channel, webhook_data, token)
                 return JSONResponse(content={"status": "ok"}, status_code=200)
 
@@ -625,8 +678,12 @@ class TACFastAPIServer:
                 vc = voice_of(tac)
                 if vc is None:
                     return no_voice()
-                twiml_request = TwiMLRequest.from_form(await form_dict(request))
-                twiml = await vc.handle_incoming_call(twiml_request=twiml_request)
+                try:
+                    twiml_request = TwiMLRequest.from_form(await form_dict(request))
+                    twiml = await vc.handle_incoming_call(twiml_request=twiml_request)
+                except Exception as e:
+                    logger.error("TwiML generation error", **error_log_fields(e))
+                    return JSONResponse(content=_INTERNAL_ERROR_BODY, status_code=500)
                 return Response(content=twiml, media_type="application/xml")
 
             return await self._serve(request, handle)
@@ -645,7 +702,7 @@ class TACFastAPIServer:
                         await pick(vc)(await form_dict(request))
                     except Exception as e:
                         logger.error(error_message, **error_log_fields(e))
-                        return Response(content="", media_type="text/plain", status_code=400)
+                        return JSONResponse(content=_INTERNAL_ERROR_BODY, status_code=500)
                     return Response(content="", media_type="text/plain", status_code=200)
 
                 return await self._serve(request, handle)
@@ -672,7 +729,7 @@ class TACFastAPIServer:
         async def websocket_endpoint(websocket: WebSocket) -> None:
             """Hand a voice WebSocket to the voice channel of the tenant it names."""
             account_sid = websocket.query_params.get("accountSid")
-            if account_sid is None or not _ACCOUNT_SID_PATTERN.match(account_sid):
+            if account_sid is None or not _ACCOUNT_SID_PATTERN.fullmatch(account_sid):
                 logger.warning("WebSocket connection rejected: missing or invalid accountSid")
                 await websocket.close(code=1008, reason="Invalid request")
                 return
@@ -743,11 +800,7 @@ class TACFastAPIServer:
             async def cintel_webhook(request: Request) -> Response:
                 """Handle a Conversation Intelligence event for the tenant it names."""
 
-                async def handle(tac: TAC) -> Response:
-                    result = await tac.process_cintel_event(await request.json())
-                    return JSONResponse(content=result.model_dump())
-
-                return await self._serve(request, handle)
+                return await self._serve(request, lambda tac: _cintel_response(tac, request))
 
     def start(self) -> None:
         """Start uvicorn serving ``self.app``."""

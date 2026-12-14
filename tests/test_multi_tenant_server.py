@@ -198,6 +198,25 @@ class TestConstruction:
         with pytest.raises(ValueError, match="must start with '/'"):
             make_server(Tenants(), **{option: "no-slash"})
 
+    @pytest.mark.parametrize(
+        "option", ["voice_websocket_path", "voice_action_path", "voice_call_event_path"]
+    )
+    def test_rejects_an_empty_voice_path(self, option: str) -> None:
+        with pytest.raises(ValueError, match="must start with '/'"):
+            make_server(Tenants(), **{option: ""})
+
+    @pytest.mark.parametrize(
+        "option", ["voice_websocket_path", "voice_action_path", "voice_call_event_path"]
+    )
+    @pytest.mark.parametrize("path", [" /ws", "/ws "])
+    def test_rejects_a_voice_path_with_surrounding_whitespace(self, option: str, path: str) -> None:
+        with pytest.raises(ValueError, match="no surrounding whitespace"):
+            make_server(Tenants(), **{option: path})
+
+    def test_accepts_voice_channel_and_messaging_channels_set_to_none(self) -> None:
+        server = make_server(Tenants(), voice_channel=None, messaging_channels=None)
+        assert server.voice_channel is None
+
 
 # --------------------------------------------------------------------------- TwiML
 
@@ -242,6 +261,53 @@ class TestInboundCallTwiml:
         forged = await post_form(server, "/twiml", call_params(SID_A), TOKEN_B)
         assert unknown.status_code == forged.status_code == 403
         assert unknown.json() == forged.json()
+
+    @pytest.mark.asyncio
+    async def test_returns_the_same_403_body_for_a_bad_signature_an_unknown_account_and_a_mismatch(
+        self,
+    ) -> None:
+        server = make_server(Tenants(make_tac(SID_A), make_tac(SID_B)))
+        responses = [
+            await post_form(server, "/twiml", call_params(SID_A), TOKEN_B),
+            await post_form(server, "/twiml", call_params(SID_UNKNOWN), TOKEN_A),
+            await post_form(server, f"/twiml?accountSid={SID_B}", call_params(SID_A), TOKEN_B),
+        ]
+        for response in responses:
+            assert response.status_code == 403
+            assert response.json() == {"error": "Invalid webhook signature"}
+
+    @pytest.mark.asyncio
+    async def test_returns_500_without_the_error_message_when_twiml_generation_throws(
+        self,
+    ) -> None:
+        tac = make_tac(SID_A)
+        server = make_server(Tenants(tac))
+        failing = AsyncMock(side_effect=RuntimeError("secret detail"))
+        with (
+            _capture_tac_logs() as records,
+            patch.object(VoiceChannel, "handle_incoming_call", failing),
+        ):
+            response = await post_form(server, "/twiml", call_params(SID_A), TOKEN_A)
+        assert response.status_code == 500
+        assert response.json() == {"error": "Internal server error"}
+        assert "secret detail" not in response.text
+        failed: Any = next(r for r in records if r.getMessage() == "TwiML generation error")
+        assert failed.error == "secret detail"
+        assert tac.is_idle()
+
+    @pytest.mark.asyncio
+    async def test_does_not_log_a_rejected_token_when_another_token_is_accepted(self) -> None:
+        tac = make_tac(SID_A)
+
+        async def get_tac(account_sid: str, verify: SignatureCheck) -> TAC | None:
+            verify("token-wrong")
+            return tac if verify(TOKEN_A) else None
+
+        server = TACFastAPIServer(get_tac=get_tac, config=TACServerConfig())
+        with _capture_tac_logs() as records:
+            response = await post_form(server, "/twiml", call_params(SID_A), TOKEN_A)
+        assert response.status_code == 200
+        assert "Invalid Twilio webhook signature" not in [r.getMessage() for r in records]
 
     @pytest.mark.asyncio
     async def test_logs_an_unknown_account_and_a_bad_signature_differently(self) -> None:
@@ -526,7 +592,61 @@ class TestCallbacksOnMintedUrls:
         assert response.json() == {"error": "Voice channel not available"}
 
     @pytest.mark.asyncio
-    async def test_returns_400_and_releases_the_tenant_when_a_callback_raises(self) -> None:
+    async def test_ignores_account_sid_in_a_json_body(self) -> None:
+        tenants = Tenants(make_tac(SID_A, sms=True))
+        server = make_server(tenants)
+        response = await post_json(server, "/webhook", {"AccountSid": SID_A}, TOKEN_A)
+        assert response.status_code == 400
+        assert tenants.calls == []
+
+    @pytest.mark.asyncio
+    async def test_ignores_account_id_in_a_form_body(self) -> None:
+        tenants = Tenants(make_tac(SID_A))
+        server = make_server(tenants)
+        params = call_params(SID_A)
+        del params["AccountSid"]
+        params["accountId"] = SID_A
+        response = await post_form(server, "/twilio/call-events/status", params, TOKEN_A)
+        assert response.status_code == 400
+        assert tenants.calls == []
+
+    @pytest.mark.asyncio
+    async def test_returns_400_for_a_repeated_account_sid_query_param(self) -> None:
+        tenants = Tenants(make_tac(SID_A), make_tac(SID_B))
+        server = make_server(tenants)
+        path = f"/twilio/call-events/status?accountSid={SID_A}&accountSid={SID_B}"
+        response = await post_form(server, path, {"CallSid": "CA1"}, TOKEN_B)
+        assert response.status_code == 400
+        assert response.json() == {"error": "Missing or invalid Account SID"}
+        assert tenants.calls == []
+
+    @pytest.mark.asyncio
+    async def test_returns_400_for_a_repeated_account_sid_in_a_form_body(self) -> None:
+        tenants = Tenants(make_tac(SID_A), make_tac(SID_B))
+        server = make_server(tenants)
+        content = urlencode([("AccountSid", SID_A), ("AccountSid", SID_B), ("CallSid", "CA1")])
+        async with AsyncClient(transport=ASGITransport(app=server.app), base_url=BASE) as client:
+            response = await client.post(
+                "/twilio/call-events/status",
+                content=content,
+                headers={"content-type": "application/x-www-form-urlencoded"},
+            )
+        assert response.status_code == 400
+        assert response.json() == {"error": "Missing or invalid Account SID"}
+        assert tenants.calls == []
+
+    @pytest.mark.asyncio
+    async def test_returns_400_for_an_account_sid_with_a_trailing_newline(self) -> None:
+        tenants = Tenants(make_tac(SID_A))
+        server = make_server(tenants)
+        response = await post_form(
+            server, f"/twilio/call-events/status?accountSid={SID_A}%0A", {"CallSid": "CA1"}, TOKEN_A
+        )
+        assert response.status_code == 400
+        assert tenants.calls == []
+
+    @pytest.mark.asyncio
+    async def test_returns_500_and_releases_the_tenant_when_a_callback_raises(self) -> None:
         tac = make_tac(SID_A)
         server = make_server(Tenants(tac))
         with patch.object(
@@ -538,7 +658,8 @@ class TestCallbacksOnMintedUrls:
                 {"CallSid": "CA1"},
                 TOKEN_A,
             )
-        assert response.status_code == 400
+        assert response.status_code == 500
+        assert response.json() == {"error": "Internal server error"}
         assert tac.is_idle()
 
 
@@ -578,13 +699,70 @@ class TestConversationWebhook:
         assert response.status_code == 400
 
     @pytest.mark.asyncio
-    async def test_returns_400_for_a_body_that_is_not_json(self) -> None:
-        server = make_server(Tenants(make_tac(SID_A, sms=True)))
+    async def test_fans_out_in_registration_order(self) -> None:
+        tac = make_tac(SID_A, voice=False, sms=True)
+        tac.register_channel(VoiceChannel(tac))
+        server = make_server(Tenants(tac))
+        seen: list[str] = []
+
+        async def record(self: Any, data: dict[str, Any], token: str | None = None) -> None:
+            seen.append(self.get_channel_name())
+
+        with (
+            patch.object(SMSChannel, "process_webhook", record),
+            patch.object(VoiceChannel, "process_webhook", record),
+        ):
+            response = await post_json(server, "/webhook", co_webhook(SID_A), TOKEN_A)
+            await asyncio.sleep(0.01)
+        assert response.status_code == 200
+        assert seen == ["SMS", "VOICE"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("content", "content_type", "status", "body"),
+        [
+            (b"not json", "application/json", 400, {"error": "Invalid JSON body"}),
+            (b"", "application/json", 400, {"error": "Invalid JSON body"}),
+            (
+                b'{"a":"\xff"}',
+                "application/json; charset=utf-8",
+                400,
+                {"error": "Invalid JSON body"},
+            ),
+            (b"[]", "application/json", 400, {"error": "Webhook payload must be a JSON object"}),
+            (b"hello", "text/plain", 415, {"error": "Unsupported Content-Type"}),
+            (b"<a/>", "application/xml", 415, {"error": "Unsupported Content-Type"}),
+            (b"hello", None, 415, {"error": "Unsupported Content-Type"}),
+        ],
+        ids=["malformed", "empty", "not-utf8", "not-an-object", "text", "xml", "no-type"],
+    )
+    async def test_rejects_a_body_that_is_not_a_form_or_a_json_object_before_the_lookup(
+        self, content: bytes, content_type: str | None, status: int, body: dict[str, str]
+    ) -> None:
+        tenants = Tenants(make_tac(SID_A, sms=True))
+        server = make_server(tenants)
+        headers = {"X-Twilio-Signature": "sig"}
+        if content_type is not None:
+            headers["content-type"] = content_type
         async with AsyncClient(transport=ASGITransport(app=server.app), base_url=BASE) as c:
             response = await c.post(
-                "/webhook", content=b"not json", headers={"content-type": "application/json"}
+                f"/webhook?accountSid={SID_A}", content=content, headers=headers
             )
-        assert response.status_code == 400
+        assert response.status_code == status
+        assert response.json() == body
+        assert tenants.calls == []
+
+    @pytest.mark.asyncio
+    async def test_checks_a_request_with_no_body_and_no_content_type_as_an_empty_form(
+        self,
+    ) -> None:
+        server = make_server(Tenants(make_tac(SID_A)))
+        path = f"/twilio/call-events/status?accountSid={SID_A}"
+        signature = form_signature(TOKEN_A, f"{BASE}{path}", {})
+        with patch.object(VoiceChannel, "handle_call_status_event", new_callable=AsyncMock):
+            async with AsyncClient(transport=ASGITransport(app=server.app), base_url=BASE) as c:
+                response = await c.post(path, headers={"X-Twilio-Signature": signature})
+        assert response.status_code == 200
 
     @pytest.mark.asyncio
     async def test_returns_200_for_a_tenant_with_no_channels(self) -> None:
@@ -677,12 +855,33 @@ class TestConversationIntelligenceWebhook:
     @pytest.mark.asyncio
     async def test_routes_by_the_top_level_account_id(self) -> None:
         tac = make_tac(SID_A, voice=False)
+        tac.ci_processor = object()  # type: ignore[assignment]
         server = make_server(Tenants(tac), config=TACServerConfig(cintel_webhook_path="/ci"))
         result = AsyncMock(return_value=_SkipResult())
         with patch.object(TAC, "process_cintel_event", result):
             response = await post_json(server, "/ci", {"accountId": SID_A}, TOKEN_A)
         assert response.status_code == 200
         assert result.await_args is not None
+
+    @pytest.mark.asyncio
+    async def test_returns_400_when_the_tenant_has_conversation_intelligence_off(self) -> None:
+        server = make_server(
+            Tenants(make_tac(SID_A, voice=False)), config=TACServerConfig(cintel_webhook_path="/ci")
+        )
+        response = await post_json(server, "/ci", {"accountId": SID_A}, TOKEN_A)
+        assert response.status_code == 400
+        assert response.json()["error"] == "Conversation Intelligence is not enabled"
+
+    @pytest.mark.asyncio
+    async def test_returns_500_without_the_error_message_when_processing_throws(self) -> None:
+        tac = make_tac(SID_A, voice=False)
+        tac.ci_processor = object()  # type: ignore[assignment]
+        server = make_server(Tenants(tac), config=TACServerConfig(cintel_webhook_path="/ci"))
+        failing = AsyncMock(side_effect=RuntimeError("secret detail"))
+        with patch.object(TAC, "process_cintel_event", failing):
+            response = await post_json(server, "/ci", {"accountId": SID_A}, TOKEN_A)
+        assert response.status_code == 500
+        assert response.json() == {"error": "Internal server error"}
 
     @pytest.mark.asyncio
     async def test_is_not_served_without_a_cintel_path(self) -> None:
@@ -722,8 +921,8 @@ class TestActivityTracking:
         with patch.object(
             VoiceChannel, "handle_incoming_call", AsyncMock(side_effect=RuntimeError("x"))
         ):
-            with pytest.raises(RuntimeError):
-                await post_form(server, "/twiml", call_params(SID_A), TOKEN_A)
+            response = await post_form(server, "/twiml", call_params(SID_A), TOKEN_A)
+        assert response.status_code == 500
         assert tac.is_idle()
 
     @pytest.mark.asyncio

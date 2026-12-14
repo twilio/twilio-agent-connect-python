@@ -1141,6 +1141,43 @@ class TestSignatureValidation:
         assert resp.status_code == 403
 
     @pytest.mark.asyncio
+    async def test_cintel_webhook_returns_400_when_conversation_intelligence_is_off(self) -> None:
+        response = await self._post_signed_cintel(TAC(get_test_config()))
+        assert response.status_code == 400
+        assert response.json()["error"] == "Conversation Intelligence is not enabled"
+
+    @pytest.mark.asyncio
+    async def test_cintel_webhook_returns_500_without_the_error_message_when_it_throws(
+        self,
+    ) -> None:
+        from unittest.mock import AsyncMock, patch
+
+        tac = TAC(get_test_config())
+        tac.ci_processor = object()  # type: ignore[assignment]
+        failing = AsyncMock(side_effect=RuntimeError("secret detail"))
+        with patch.object(TAC, "process_cintel_event", failing):
+            response = await self._post_signed_cintel(tac)
+        assert response.status_code == 500
+        assert response.json() == {"error": "Internal server error"}
+
+    async def _post_signed_cintel(self, tac: TAC) -> Any:
+        from httpx import ASGITransport, AsyncClient
+
+        from tac.server import TACFastAPIServer
+
+        server = TACFastAPIServer(tac=tac, config=TACServerConfig(cintel_webhook_path="/ci"))
+        raw = b'{"accountId": "ACtest123"}'
+        signed_url, signature = sign_json_webhook("http://test/ci", raw)
+        async with AsyncClient(
+            transport=ASGITransport(app=server.app), base_url="http://test"
+        ) as c:
+            return await c.post(
+                signed_url,
+                content=raw,
+                headers={"content-type": "application/json", "X-Twilio-Signature": signature},
+            )
+
+    @pytest.mark.asyncio
     async def test_custom_routes_not_affected(self) -> None:
         from httpx import ASGITransport, AsyncClient
 
