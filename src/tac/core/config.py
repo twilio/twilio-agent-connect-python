@@ -3,6 +3,7 @@
 import os
 import re
 from typing import Literal, get_args
+from urllib.parse import unquote
 
 from pydantic import (
     BaseModel,
@@ -429,7 +430,9 @@ class TACConfig(BaseModel):
         The voice WebSocket upgrade carries no Account SID in a body, so the
         URL is how that server routes it. Only the query changes: the first
         `accountSid` parameter is replaced in place and any others are dropped,
-        else `accountSid` is appended. Everything else stays exactly as written.
+        else `accountSid` is appended. Names are compared percent-decoded, as
+        the server reads them, so `%61ccountSid` is replaced too. Everything
+        else stays exactly as written.
         """
         if not self._account_sid_in_callback_urls:
             return url
@@ -439,7 +442,7 @@ class TACConfig(BaseModel):
         segments: list[str] = []
         tagged = False
         for segment in query.split("&") if query else []:
-            if segment.split("=", 1)[0] != "accountSid":
+            if unquote(segment.split("=", 1)[0]) != "accountSid":
                 segments.append(segment)
             elif not tagged:
                 segments.append(tag)
