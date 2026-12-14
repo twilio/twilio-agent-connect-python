@@ -14,7 +14,7 @@ import inspect
 import json
 import re
 from collections.abc import Awaitable, Callable, Sequence
-from typing import TYPE_CHECKING, Any, TypeAlias, cast
+from typing import TYPE_CHECKING, Any, NoReturn, TypeAlias, cast
 
 from tac.channels.base import BaseChannel
 from tac.channels.websocket_protocol import WebSocketDisconnectError
@@ -69,6 +69,17 @@ _UNAVAILABLE = "unavailable"
 _WRONG_ACCOUNT = "wrong-account"
 
 
+def _reject_json_constant(name: str) -> NoReturn:
+    raise ValueError(f"{name} is not valid JSON")
+
+
+def _load_json(raw: bytes | str) -> Any:
+    """Parse a webhook body as the TypeScript SDK does: NaN and Infinity are
+    invalid JSON, and a leading byte-order mark is skipped."""
+    text = raw.decode("utf-8") if isinstance(raw, bytes) else raw
+    return json.loads(text.removeprefix("\ufeff"), parse_constant=_reject_json_constant)
+
+
 async def _cintel_response(tac: TAC, request: Request) -> Response:
     """Answer a Conversation Intelligence webhook for `tac`, in either server mode."""
     if tac.ci_processor is None:
@@ -83,7 +94,7 @@ async def _cintel_response(tac: TAC, request: Request) -> Response:
             status_code=400,
         )
     try:
-        result = await tac.process_cintel_event(await request.json())
+        result = await tac.process_cintel_event(_load_json(await request.body()))
     except Exception as e:
         logger.error("CI webhook error", **error_log_fields(e))
         return JSONResponse(content=_INTERNAL_ERROR_BODY, status_code=500)
@@ -349,7 +360,7 @@ class TACFastAPIServer:
             async def conversation_webhook(request: Request) -> JSONResponse:
                 """Handle incoming conversation webhooks from Twilio (all channels)."""
                 try:
-                    webhook_data = await request.json()
+                    webhook_data = _load_json(await request.body())
                     if not isinstance(webhook_data, dict):
                         logger.error(
                             "Conversation webhook payload must be a JSON object",
@@ -516,7 +527,7 @@ class TACFastAPIServer:
             return JSONResponse(content={"error": "Unsupported Content-Type"}, status_code=415)
         try:
             text = raw.decode("utf-8")
-            payload = json.loads(text)
+            payload = _load_json(text)
         except ValueError:
             logger.warning("Invalid JSON body", path=request.url.path)
             return JSONResponse(content={"error": "Invalid JSON body"}, status_code=400)
@@ -542,7 +553,7 @@ class TACFastAPIServer:
         body_sids: Sequence[object]
         if isinstance(body, str):
             signed = body
-            payload = json.loads(body)
+            payload = _load_json(body)
             data = payload.get("data")
             candidates = [
                 data.get("accountId") if isinstance(data, dict) else None,
@@ -662,7 +673,7 @@ class TACFastAPIServer:
             """Handle a Conversation Orchestrator webhook for the tenant it names."""
 
             async def handle(tac: TAC) -> Response:
-                webhook_data = await request.json()
+                webhook_data = _load_json(await request.body())
                 token = request.headers.get("i-twilio-idempotency-token")
                 for channel in tac.channels:
                     self._process_in_background(tac, channel, webhook_data, token)

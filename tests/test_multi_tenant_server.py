@@ -110,9 +110,13 @@ async def post_form(
 
 
 async def post_json(
-    server: TACFastAPIServer, path: str, payload: dict[str, Any], token: str
+    server: TACFastAPIServer,
+    path: str,
+    payload: dict[str, Any],
+    token: str,
+    raw: bytes | None = None,
 ) -> Response:
-    raw = json.dumps(payload).encode()
+    raw = json.dumps(payload).encode() if raw is None else raw
     sep = "&" if "?" in path else "?"
     signed_path = f"{path}{sep}bodySHA256={sha256(raw).hexdigest()}"
     signature = RequestValidator(token).compute_signature(f"{BASE}{signed_path}", {})
@@ -729,12 +733,24 @@ class TestConversationWebhook:
                 400,
                 {"error": "Invalid JSON body"},
             ),
+            (b'{"a": NaN}', "application/json", 400, {"error": "Invalid JSON body"}),
+            (b'{"a": -Infinity}', "application/json", 400, {"error": "Invalid JSON body"}),
             (b"[]", "application/json", 400, {"error": "Webhook payload must be a JSON object"}),
             (b"hello", "text/plain", 415, {"error": "Unsupported Content-Type"}),
             (b"<a/>", "application/xml", 415, {"error": "Unsupported Content-Type"}),
             (b"hello", None, 415, {"error": "Unsupported Content-Type"}),
         ],
-        ids=["malformed", "empty", "not-utf8", "not-an-object", "text", "xml", "no-type"],
+        ids=[
+            "malformed",
+            "empty",
+            "not-utf8",
+            "nan",
+            "infinity",
+            "not-an-object",
+            "text",
+            "xml",
+            "no-type",
+        ],
     )
     async def test_rejects_a_body_that_is_not_a_form_or_a_json_object_before_the_lookup(
         self, content: bytes, content_type: str | None, status: int, body: dict[str, str]
@@ -751,6 +767,19 @@ class TestConversationWebhook:
         assert response.status_code == status
         assert response.json() == body
         assert tenants.calls == []
+
+    @pytest.mark.asyncio
+    async def test_accepts_a_signed_json_body_that_starts_with_a_byte_order_mark(self) -> None:
+        tac = make_tac(SID_A, voice=False, sms=True)
+        server = make_server(Tenants(tac))
+        raw = "\ufeff".encode() + json.dumps(co_webhook(SID_A)).encode()
+        process = AsyncMock()
+        with patch.object(SMSChannel, "process_webhook", process):
+            response = await post_json(server, "/webhook", {}, TOKEN_A, raw=raw)
+            await asyncio.sleep(0.01)
+        assert response.status_code == 200
+        process.assert_awaited_once()
+        assert process.await_args.args[0] == co_webhook(SID_A)
 
     @pytest.mark.asyncio
     async def test_checks_a_request_with_no_body_and_no_content_type_as_an_empty_form(

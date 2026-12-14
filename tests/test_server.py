@@ -1160,13 +1160,43 @@ class TestSignatureValidation:
         assert response.status_code == 500
         assert response.json() == {"error": "Internal server error"}
 
-    async def _post_signed_cintel(self, tac: TAC) -> Any:
+    @pytest.mark.asyncio
+    async def test_cintel_webhook_skips_a_leading_byte_order_mark(self) -> None:
+        from unittest.mock import AsyncMock, MagicMock, patch
+
+        tac = TAC(get_test_config())
+        tac.ci_processor = object()  # type: ignore[assignment]
+        process = AsyncMock(return_value=MagicMock(model_dump=lambda: {"status": "ok"}))
+        with patch.object(TAC, "process_cintel_event", process):
+            response = await self._post_signed_cintel(
+                tac, "\ufeff".encode() + b'{"accountId": "ACtest123"}'
+            )
+        assert response.status_code == 200
+        process.assert_awaited_once_with({"accountId": "ACtest123"})
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("constant", ["NaN", "Infinity", "-Infinity"])
+    async def test_cintel_webhook_treats_nan_and_infinity_as_invalid_json(
+        self, constant: str
+    ) -> None:
+        from unittest.mock import AsyncMock, patch
+
+        tac = TAC(get_test_config())
+        tac.ci_processor = object()  # type: ignore[assignment]
+        process = AsyncMock()
+        with patch.object(TAC, "process_cintel_event", process):
+            response = await self._post_signed_cintel(tac, f'{{"a": {constant}}}'.encode())
+        assert response.status_code == 500
+        process.assert_not_awaited()
+
+    async def _post_signed_cintel(
+        self, tac: TAC, raw: bytes = b'{"accountId": "ACtest123"}'
+    ) -> Any:
         from httpx import ASGITransport, AsyncClient
 
         from tac.server import TACFastAPIServer
 
         server = TACFastAPIServer(tac=tac, config=TACServerConfig(cintel_webhook_path="/ci"))
-        raw = b'{"accountId": "ACtest123"}'
         signed_url, signature = sign_json_webhook("http://test/ci", raw)
         async with AsyncClient(
             transport=ASGITransport(app=server.app), base_url="http://test"
