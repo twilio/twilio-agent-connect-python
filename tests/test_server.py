@@ -147,13 +147,12 @@ class TestVoiceUrlConfigValidationAtStartup:
         TACFastAPIServer(tac=tac)  # no raise
 
     def test_raises_when_call_event_path_missing_leading_slash(self) -> None:
-        """'hooks/calls' would build 'https://example.comhooks/calls/status'."""
-        from tac.channels.voice import VoiceChannel
-        from tac.server import TACFastAPIServer
+        """'hooks/calls' would build 'https://example.comhooks/calls/status'.
 
-        tac = TAC({**get_test_config(), "voice_call_event_path": "hooks/calls"})
+        TACConfig rejects it, before any server is built.
+        """
         with pytest.raises(ValueError, match="must start with"):
-            TACFastAPIServer(tac=tac, voice_channel=VoiceChannel(tac))
+            TAC({**get_test_config(), "voice_call_event_path": "hooks/calls"})
 
     def test_raises_when_derived_call_event_path_collides(self) -> None:
         """Checked on the derived /status path — why this collision is invisible."""

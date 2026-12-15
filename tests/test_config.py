@@ -309,3 +309,37 @@ def test_rcs_and_whatsapp_empty_when_unset():
     assert cfg.rcs_sender_ids == []
     assert cfg.whatsapp_number is None
     assert cfg.whatsapp_numbers == []
+
+
+_REQUIRED = {
+    "auth_token": "token-a",
+    "api_key": "SK123",
+    "api_secret": "test_api_token",
+    "account_sid": "AC" + "a" * 32,
+    "conversation_configuration_id": "conv_configuration_test123",
+    "phone_number": "+15555550100",
+}
+
+_VOICE_PATH_DEFAULTS = {
+    "voice_websocket_path": "/ws",
+    "voice_action_path": "/conversation-relay-callback",
+    "voice_call_event_path": "/twilio/call-events",
+}
+
+
+class TestTACConfigVoicePaths:
+    @pytest.mark.parametrize("field", list(_VOICE_PATH_DEFAULTS))
+    @pytest.mark.parametrize("value", ["", "   ", None])
+    def test_uses_the_default_for_an_empty_voice_path(self, field: str, value: object) -> None:
+        config = TACConfig(**_REQUIRED, **{field: value})
+        assert getattr(config, field) == _VOICE_PATH_DEFAULTS[field]
+
+    @pytest.mark.parametrize("field", list(_VOICE_PATH_DEFAULTS))
+    def test_trims_a_voice_path(self, field: str) -> None:
+        config = TACConfig(**_REQUIRED, **{field: " /custom "})
+        assert getattr(config, field) == "/custom"
+
+    @pytest.mark.parametrize("field", list(_VOICE_PATH_DEFAULTS))
+    def test_rejects_a_voice_path_without_a_leading_slash(self, field: str) -> None:
+        with pytest.raises(ValidationError, match='Path must start with "/"'):
+            TACConfig(**_REQUIRED, **{field: "custom"})

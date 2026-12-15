@@ -202,21 +202,6 @@ class TestConstruction:
         with pytest.raises(ValueError, match="must start with '/'"):
             make_server(Tenants(), **{option: "no-slash"})
 
-    @pytest.mark.parametrize(
-        "option", ["voice_websocket_path", "voice_action_path", "voice_call_event_path"]
-    )
-    def test_rejects_an_empty_voice_path(self, option: str) -> None:
-        with pytest.raises(ValueError, match="must start with '/'"):
-            make_server(Tenants(), **{option: ""})
-
-    @pytest.mark.parametrize(
-        "option", ["voice_websocket_path", "voice_action_path", "voice_call_event_path"]
-    )
-    @pytest.mark.parametrize("path", [" /ws", "/ws "])
-    def test_rejects_a_voice_path_with_surrounding_whitespace(self, option: str, path: str) -> None:
-        with pytest.raises(ValueError, match="no surrounding whitespace"):
-            make_server(Tenants(), **{option: path})
-
     def test_accepts_voice_channel_and_messaging_channels_set_to_none(self) -> None:
         server = make_server(Tenants(), voice_channel=None, messaging_channels=None)
         assert server.voice_channel is None
@@ -393,6 +378,36 @@ class TestInboundCallTwiml:
         server = make_server(Tenants(make_tac(SID_A, voice=False)))
         response = await post_form(server, "/twiml", call_params(SID_A), TOKEN_A)
         assert response.status_code == 500
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "option", ["voice_websocket_path", "voice_action_path", "voice_call_event_path"]
+    )
+    @pytest.mark.parametrize("path", ["", "   "])
+    async def test_uses_the_default_for_an_empty_voice_path(self, option: str, path: str) -> None:
+        server = make_server(Tenants(make_tac(SID_A)), **{option: path})
+        response = await post_form(server, "/twiml", call_params(SID_A), TOKEN_A)
+        assert response.status_code == 200
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("option", "path"),
+        [
+            ("voice_websocket_path", "/custom-ws"),
+            ("voice_action_path", "/custom-action"),
+            ("voice_call_event_path", "/custom-events"),
+        ],
+    )
+    @pytest.mark.parametrize("pad", ["leading", "trailing"])
+    async def test_trims_a_voice_path_like_tac_config_does(
+        self, option: str, path: str, pad: str
+    ) -> None:
+        padded = f" {path}" if pad == "leading" else f"{path} "
+        tac = make_tac(SID_A, **{option: padded})
+        server = make_server(Tenants(tac), **{option: padded})
+        response = await post_form(server, "/twiml", call_params(SID_A), TOKEN_A)
+        assert response.status_code == 200
+        assert getattr(tac.config, option) == path
 
     @pytest.mark.asyncio
     async def test_returns_500_when_the_tenant_voice_paths_differ(self) -> None:

@@ -10,6 +10,7 @@ from pydantic import (
     ConfigDict,
     Field,
     PrivateAttr,
+    ValidationInfo,
     field_validator,
     model_validator,
 )
@@ -221,6 +222,18 @@ class TwilioMemoryConfig(BaseModel):
             phone_trait_group=phone_trait_group,
             phone_trait_field=phone_trait_field,
         )
+
+
+def trim_voice_path(value: object) -> object:
+    """Trim a voice route path; an empty one becomes ``None``, meaning the default.
+
+    `TACConfig` and a multi-tenant `TACFastAPIServer` both read paths through this:
+    a tenant whose paths differ from its server's gets a 500, so the same input
+    must give the same path on both sides.
+    """
+    if not isinstance(value, str):
+        return value
+    return value.strip() or None
 
 
 class TACConfig(BaseModel):
@@ -450,6 +463,23 @@ class TACConfig(BaseModel):
         if not tagged:
             segments.append(tag)
         return f"{base}?{'&'.join(segments)}{hash_mark}{fragment}"
+
+    @field_validator(
+        "voice_websocket_path", "voice_action_path", "voice_call_event_path", mode="before"
+    )
+    @classmethod
+    def _normalize_voice_path(cls, v: object, info: ValidationInfo) -> object:
+        """Trim a voice path; an empty one means the default. It must start with '/'.
+
+        A path without one would concatenate into a malformed URL
+        (``wss://example.comws``).
+        """
+        v = trim_voice_path(v)
+        if v is None:
+            return cls.model_fields[str(info.field_name)].default
+        if isinstance(v, str) and not v.startswith("/"):
+            raise ValueError('Path must start with "/"')
+        return v
 
     @field_validator("voice_public_domain", "instance_public_domain", mode="before")
     @classmethod

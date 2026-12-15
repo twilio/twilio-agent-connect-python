@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING, Any, NoReturn, TypeAlias, cast
 from tac.channels.base import BaseChannel
 from tac.channels.websocket_protocol import WebSocketDisconnectError
 from tac.context.base import error_log_fields
-from tac.core.config import CALL_EVENT_KINDS, TACConfig
+from tac.core.config import CALL_EVENT_KINDS, TACConfig, trim_voice_path
 from tac.core.instance_cache import SignatureCheck, _TACBuildBackoffError
 from tac.core.logging import _configure_tac_logger_once, get_logger, log_context
 from tac.core.tac import TAC
@@ -193,7 +193,8 @@ class TACFastAPIServer:
                 no `accountSid`. It also tags its log records with `account_sid`
                 from its first request on.
             voice_websocket_path: Multi-tenant voice WebSocket path, shared by every
-                tenant. Defaults to `TACConfig`'s default.
+                tenant. Read like `TACConfig`'s voice paths: trimmed, and empty or
+                `None` means `TACConfig`'s default.
             voice_action_path: Multi-tenant ConversationRelay action path.
             voice_call_event_path: Multi-tenant base path for call events.
 
@@ -230,16 +231,14 @@ class TACFastAPIServer:
             self.voice_channel: VoiceChannel | None = None
             self.messaging_channels: list[MessagingChannel] = []
             self.webhook_channels: list[BaseChannel] = []
-            self.voice_paths: dict[str, str] = {
-                field: value if value is not None else str(TACConfig.model_fields[field].default)
-                for field, value in voice_paths.items()
-            }
-            for field, path in self.voice_paths.items():
-                if not path.startswith("/") or path != path.strip():
-                    raise ValueError(
-                        f"{field} must start with '/' and have no surrounding whitespace, "
-                        f"got {path!r}."
-                    )
+            self.voice_paths: dict[str, str] = {}
+            for field, value in voice_paths.items():
+                path = trim_voice_path(value)
+                if path is None:
+                    path = TACConfig.model_fields[field].default
+                if not isinstance(path, str) or not path.startswith("/"):
+                    raise ValueError(f"{field} must start with '/', got {value!r}.")
+                self.voice_paths[field] = path
             self._validate_call_event_paths(
                 self.voice_paths["voice_call_event_path"], self.voice_paths["voice_action_path"]
             )
