@@ -14,7 +14,7 @@ import pytest
 from fastapi.testclient import TestClient
 from httpx import ASGITransport, AsyncClient, Response
 from starlette.testclient import WebSocketDenialResponse
-from starlette.websockets import WebSocketDisconnect
+from starlette.websockets import WebSocket, WebSocketDisconnect
 from twilio.request_validator import RequestValidator
 
 from tac import TAC, SignatureCheck, TACConfigurationResult, create_tac_instance_cache
@@ -1164,6 +1164,27 @@ class TestWebSocket:
         [logged] = [r for r in records if r.getMessage() == message]
         assert logged.field == "voice_action_path"
         assert logged.levelno == logging.ERROR
+
+    def test_marks_the_tenant_busy_before_accepting_the_socket(self) -> None:
+        tac = make_tac(SID_A)
+        server = make_server(Tenants(tac))
+        busy_at_accept: list[bool] = []
+        accept = WebSocket.accept
+
+        async def watched_accept(websocket: WebSocket, *args: Any, **kwargs: Any) -> None:
+            busy_at_accept.append(not tac.is_idle())
+            await accept(websocket, *args, **kwargs)
+
+        with (
+            patch.object(WebSocket, "accept", watched_accept),
+            patch.object(VoiceChannel, "handle_websocket", AsyncMock()),
+            TestClient(server.app).websocket_connect(
+                f"/ws?accountSid={SID_A}", headers=self._signed()
+            ),
+        ):
+            pass
+        assert busy_at_accept == [True]
+        assert tac.is_idle()
 
     def test_logs_and_refuses_with_500_when_a_check_after_the_lookup_throws(self) -> None:
         tac = make_tac(SID_A)

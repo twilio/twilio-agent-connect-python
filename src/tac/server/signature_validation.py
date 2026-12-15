@@ -161,6 +161,10 @@ def build_websocket_signature_dependency(
     """
 
     async def _validate_ws_signature(websocket: WebSocket) -> None:
+        if not _websocket_host(websocket):
+            logger.warning("WebSocket connection rejected: missing host header")
+            raise _WebSocketRefused(403, _FORBIDDEN_BODY)
+
         signature = websocket.headers.get("x-twilio-signature")
         if not signature:
             logger.warning(
@@ -236,13 +240,13 @@ def _websocket_origin(websocket: WebSocket) -> str:
     else:
         proto = websocket.url.scheme
 
-    host_header = (
-        websocket.headers.get("X-Forwarded-Host")
-        or websocket.headers.get("Host")
-        or websocket.url.netloc
-    )
-    host = host_header.split(",")[0].strip()
-    return f"{proto}://{host}"
+    return f"{proto}://{_websocket_host(websocket) or websocket.url.netloc}"
+
+
+def _websocket_host(websocket: WebSocket) -> str:
+    """The host Twilio connected to, from X-Forwarded-Host or Host; empty if neither is set."""
+    header = websocket.headers.get("X-Forwarded-Host") or websocket.headers.get("Host") or ""
+    return header.split(",")[0].strip()
 
 
 def _raw_websocket_url(websocket: WebSocket) -> str:

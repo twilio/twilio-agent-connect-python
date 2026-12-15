@@ -44,6 +44,7 @@ try:
         _on_websocket_refused,
         _raw_websocket_url,
         _refuse_websocket,
+        _websocket_host,
         _WebSocketRefused,
         build_http_signature_dependency,
         build_websocket_signature_dependency,
@@ -362,8 +363,17 @@ class TACFastAPIServer:
         """Register TAC routes (conversation webhook, voice, CI) onto the given FastAPI app."""
         config = self.config
         http_sig = build_http_signature_dependency(tac.config.auth_token)
-        ws_sig = build_websocket_signature_dependency(tac.config.auth_token)
+        check_signature = build_websocket_signature_dependency(tac.config.auth_token)
         app.add_exception_handler(_WebSocketRefused, _on_websocket_refused)
+
+        async def ws_sig(websocket: WebSocket) -> None:
+            try:
+                await check_signature(websocket)
+            except _WebSocketRefused:
+                raise
+            except Exception as e:
+                logger.error("WebSocket connection failed", **error_log_fields(e))
+                raise _WebSocketRefused(500, _INTERNAL_ERROR_BODY) from e
 
         @app.websocket(tac.config.voice_websocket_path)
         async def websocket_endpoint(websocket: WebSocket, _: None = Depends(ws_sig)) -> None:
@@ -648,11 +658,10 @@ class TACFastAPIServer:
         """Find a voice WebSocket's tenant and check its signature before the
         upgrade. If a check fails, refuse the handshake and return `None`."""
         outcome: tuple[TAC, VoiceChannel, str] | int
-        host_header = websocket.headers.get("x-forwarded-host") or websocket.headers.get("host")
         account_sids = websocket.query_params.getlist("accountSid")
         account_sid = account_sids[0] if len(account_sids) == 1 else None
         signature = websocket.headers.get("x-twilio-signature")
-        if not (host_header or "").split(",")[0].strip():
+        if not _websocket_host(websocket):
             logger.warning("WebSocket connection rejected: missing host header")
             outcome = 403
         elif account_sid is None or not _ACCOUNT_SID_PATTERN.fullmatch(account_sid):
@@ -853,10 +862,11 @@ class TACFastAPIServer:
             if authorized is None:
                 return
             tac, vc, account_sid = authorized
-            if not await _accept_checked(websocket):
-                return
+            # Busy before the accept await, so the cache can't evict the TAC meanwhile.
             release = tac.track_activity()
             try:
+                if not await _accept_checked(websocket):
+                    return
                 with log_context(account_sid=account_sid):
                     await vc.handle_websocket(FastAPIWebSocketAdapter(websocket))
             finally:

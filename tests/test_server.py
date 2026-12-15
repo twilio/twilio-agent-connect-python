@@ -1324,6 +1324,42 @@ class TestSignatureValidation:
                 pass
         assert refused.value.status_code == 403
 
+    def test_websocket_without_a_host_is_refused_with_403(self) -> None:
+        from fastapi.testclient import TestClient
+        from starlette.testclient import WebSocketDenialResponse
+
+        client = TestClient(self._voice_server().app)
+        headers = {"host": "", "x-twilio-signature": compute_signature("ws://testserver/ws")}
+        with _capture_tac_logs() as records, pytest.raises(WebSocketDenialResponse) as refused:
+            with client.websocket_connect("/ws", headers=headers):
+                pass
+        assert refused.value.status_code == 403
+        assert refused.value.json() == {"error": "Invalid webhook signature"}
+        assert "WebSocket connection rejected: missing host header" in [
+            r.getMessage() for r in records
+        ]
+
+    def test_websocket_check_that_throws_is_logged_and_refused_with_500(self) -> None:
+        from fastapi.testclient import TestClient
+        from starlette.testclient import WebSocketDenialResponse
+
+        client = TestClient(self._voice_server().app)
+        headers = {"x-twilio-signature": compute_signature("ws://testserver/ws")}
+        with (
+            patch(
+                "tac.server.signature_validation.signature_matches",
+                side_effect=RuntimeError("secret detail"),
+            ),
+            _capture_tac_logs() as records,
+            pytest.raises(WebSocketDenialResponse) as refused,
+        ):
+            with client.websocket_connect("/ws", headers=headers):
+                pass
+        assert refused.value.status_code == 500
+        assert refused.value.json() == {"error": "Internal server error"}
+        assert "secret detail" not in refused.value.text
+        assert "WebSocket connection failed" in [r.getMessage() for r in records]
+
     @pytest.mark.asyncio
     async def test_websocket_refused_with_403_on_a_real_server(self) -> None:
         from tests.real_server import handshake, running
