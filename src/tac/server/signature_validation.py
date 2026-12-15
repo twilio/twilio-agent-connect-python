@@ -9,12 +9,45 @@ Requires: pip install "twilio-agent-connect[server]"
 
 import logging
 from collections.abc import Awaitable, Callable, Mapping
+from typing import Any
 from urllib.parse import parse_qs, urlsplit
 
-from fastapi import HTTPException, Request, WebSocket, WebSocketDisconnect
+from fastapi import HTTPException, Request, WebSocket
+from fastapi.responses import JSONResponse
+from starlette.exceptions import WebSocketException
 from twilio.request_validator import RequestValidator
 
 logger = logging.getLogger(__name__)
+
+_FORBIDDEN_BODY = {"error": "Invalid webhook signature"}
+
+
+async def _refuse_websocket(websocket: WebSocket, status_code: int, body: dict[str, Any]) -> None:
+    """Refuse a WebSocket handshake with an HTTP response, before it is accepted.
+
+    An ASGI server without the denial-response extension can only close the
+    handshake, which it answers with 403 and no body.
+    """
+    if "websocket.http.response" in websocket.scope.get("extensions", {}):
+        await websocket.send_denial_response(JSONResponse(content=body, status_code=status_code))
+    else:
+        await websocket.close(code=1008)
+
+
+class _WebSocketRefused(WebSocketException):
+    """Raised by a WebSocket dependency to refuse the handshake with `status_code`
+    and `body`. `TACFastAPIServer` registers `_on_websocket_refused` for it; on an
+    app without that handler, Starlette closes the handshake (403, no body)."""
+
+    def __init__(self, status_code: int, body: dict[str, Any]) -> None:
+        super().__init__(code=1008)
+        self.status_code = status_code
+        self.body = body
+
+
+async def _on_websocket_refused(websocket: WebSocket, exc: Exception) -> None:
+    assert isinstance(exc, _WebSocketRefused)
+    await _refuse_websocket(websocket, exc.status_code, exc.body)
 
 
 def validate_twilio_webhook(
@@ -116,8 +149,8 @@ def build_websocket_signature_dependency(
 ) -> Callable[..., Awaitable[None]]:
     """Build a FastAPI dependency that validates Twilio signatures on WebSocket upgrade requests.
 
-    Validates the signature before the WebSocket is accepted.
-    Closes with code 1008 (Policy Violation) on invalid signature.
+    Refuses the handshake with HTTP 403 before the WebSocket is accepted when
+    the signature is missing or invalid.
 
     Usage:
         ws_dep = build_websocket_signature_dependency(auth_token)
@@ -134,8 +167,7 @@ def build_websocket_signature_dependency(
                 "WebSocket missing x-twilio-signature header. Available headers: %s",
                 list(websocket.headers.keys()),
             )
-            await websocket.close(code=1008, reason="Missing Twilio signature")
-            raise WebSocketDisconnect(code=1008)
+            raise _WebSocketRefused(403, _FORBIDDEN_BODY)
 
         url, params = _build_websocket_url_and_params(websocket)
         if not signature_matches(RequestValidator(auth_token), url, params, signature):
@@ -143,8 +175,7 @@ def build_websocket_signature_dependency(
                 "WebSocket signature validation failed. URL used: %s",
                 url,
             )
-            await websocket.close(code=1008, reason="Invalid Twilio signature")
-            raise WebSocketDisconnect(code=1008)
+            raise _WebSocketRefused(403, _FORBIDDEN_BODY)
 
     return _validate_ws_signature
 
@@ -185,22 +216,7 @@ def _build_websocket_url_and_params(websocket: WebSocket) -> tuple[str, dict[str
     When behind a proxy (like ngrok), X-Forwarded-Proto reports 'https' but Twilio
     signed 'wss://', so we convert https->wss and http->ws.
     """
-    proto_header = websocket.headers.get("X-Forwarded-Proto")
-    if proto_header:
-        raw_proto = proto_header.split(",")[0].strip()
-        proto = _http_scheme_to_ws(raw_proto)
-    else:
-        proto = websocket.url.scheme
-
-    host_header = (
-        websocket.headers.get("X-Forwarded-Host")
-        or websocket.headers.get("Host")
-        or websocket.url.netloc
-    )
-    host = host_header.split(",")[0].strip()
-
-    path = websocket.url.path
-    url = f"{proto}://{host}{path}"
+    url = f"{_websocket_origin(websocket)}{websocket.url.path}"
 
     # Query params are included as params dict, not in the URL
     params: dict[str, str] = {}
@@ -210,6 +226,33 @@ def _build_websocket_url_and_params(websocket: WebSocket) -> tuple[str, dict[str
         params = {k: v[0] for k, v in parsed.items()}
 
     return url, params
+
+
+def _websocket_origin(websocket: WebSocket) -> str:
+    """The scheme and host Twilio connected to, from proxy headers when present."""
+    proto_header = websocket.headers.get("X-Forwarded-Proto")
+    if proto_header:
+        proto = _http_scheme_to_ws(proto_header.split(",")[0].strip())
+    else:
+        proto = websocket.url.scheme
+
+    host_header = (
+        websocket.headers.get("X-Forwarded-Host")
+        or websocket.headers.get("Host")
+        or websocket.url.netloc
+    )
+    host = host_header.split(",")[0].strip()
+    return f"{proto}://{host}"
+
+
+def _raw_websocket_url(websocket: WebSocket) -> str:
+    """The full WebSocket URL with its path and query exactly as sent, as Twilio
+    signs it; `websocket.url.path` is percent-decoded."""
+    raw_path = websocket.scope.get("raw_path")
+    path = raw_path.decode("latin-1") if raw_path else websocket.url.path
+    query = websocket.scope.get("query_string", b"").decode("latin-1")
+    url = f"{_websocket_origin(websocket)}{path}"
+    return f"{url}?{query}" if query else url
 
 
 def _http_scheme_to_ws(scheme: str) -> str:

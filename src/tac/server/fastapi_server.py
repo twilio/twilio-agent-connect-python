@@ -35,10 +35,16 @@ try:
     from fastapi import Depends, FastAPI, Request, WebSocket, WebSocketDisconnect
     from fastapi.responses import JSONResponse, Response
     from starlette.datastructures import FormData
+    from starlette.websockets import WebSocketState
     from twilio.request_validator import RequestValidator
 
     from tac.server.signature_validation import (
+        _FORBIDDEN_BODY,
         _build_websocket_url_and_params,
+        _on_websocket_refused,
+        _raw_websocket_url,
+        _refuse_websocket,
+        _WebSocketRefused,
         build_http_signature_dependency,
         build_websocket_signature_dependency,
         signature_matches,
@@ -63,8 +69,9 @@ nothing. `TACInstanceCache.get_tac` does.
 
 _ACCOUNT_SID_PATTERN = re.compile(r"AC[0-9a-fA-F]{32}")
 _VOICE_PATH_FIELDS = ("voice_websocket_path", "voice_action_path", "voice_call_event_path")
-_FORBIDDEN_BODY = {"error": "Invalid webhook signature"}
+_UNAVAILABLE_BODY = {"error": "Service unavailable"}
 _INTERNAL_ERROR_BODY = {"error": "Internal server error"}
+_REFUSAL_BODIES = {403: _FORBIDDEN_BODY, 500: _INTERNAL_ERROR_BODY, 503: _UNAVAILABLE_BODY}
 _UNAVAILABLE = "unavailable"
 _WRONG_ACCOUNT = "wrong-account"
 
@@ -101,6 +108,22 @@ async def _cintel_response(tac: TAC, request: Request) -> Response:
     return JSONResponse(content=result.model_dump())
 
 
+def _voice_channel_of(tac: TAC) -> VoiceChannel | None:
+    from tac.channels.voice import VoiceChannel
+
+    channel = tac.get_channel("VOICE")
+    return channel if isinstance(channel, VoiceChannel) else None
+
+
+async def _accept_checked(websocket: WebSocket) -> bool:
+    """Accept a socket that passed every check; False if the caller hung up first."""
+    try:
+        await websocket.accept()
+    except (RuntimeError, WebSocketDisconnect, OSError):
+        return False
+    return True
+
+
 class FastAPIWebSocketAdapter:
     """Adapts a FastAPI WebSocket to satisfy WebSocketProtocol.
 
@@ -112,7 +135,9 @@ class FastAPIWebSocketAdapter:
         self._ws = websocket
 
     async def accept(self) -> None:
-        await self._ws.accept()
+        # The server accepts a socket itself once it has checked it.
+        if self._ws.application_state == WebSocketState.CONNECTING:
+            await self._ws.accept()
 
     async def receive_json(self) -> Any:
         try:
@@ -338,6 +363,18 @@ class TACFastAPIServer:
         config = self.config
         http_sig = build_http_signature_dependency(tac.config.auth_token)
         ws_sig = build_websocket_signature_dependency(tac.config.auth_token)
+        app.add_exception_handler(_WebSocketRefused, _on_websocket_refused)
+
+        @app.websocket(tac.config.voice_websocket_path)
+        async def websocket_endpoint(websocket: WebSocket, _: None = Depends(ws_sig)) -> None:
+            """Handle voice WebSocket connections."""
+            vc = self.voice_channel
+            if vc is None:
+                logger.error("WebSocket connection rejected: no voice channel")
+                await _refuse_websocket(websocket, 503, _UNAVAILABLE_BODY)
+                return
+            if await _accept_checked(websocket):
+                await vc.handle_websocket(FastAPIWebSocketAdapter(websocket))
 
         if self.webhook_channels:
             channels = self.webhook_channels
@@ -401,12 +438,6 @@ class TACFastAPIServer:
 
                 twiml = await vc.handle_incoming_call(twiml_request=twiml_request)
                 return Response(content=twiml, media_type="application/xml")
-
-            @app.websocket(tac.config.voice_websocket_path)
-            async def websocket_endpoint(websocket: WebSocket, _: None = Depends(ws_sig)) -> None:
-                """Handle voice WebSocket connections."""
-                adapter = FastAPIWebSocketAdapter(websocket)
-                await vc.handle_websocket(adapter)
 
             @app.post(
                 tac.config.voice_action_path,
@@ -583,7 +614,7 @@ class TACFastAPIServer:
 
         tac = await self._look_up_tenant(account_sid, verify)
         if tac == _UNAVAILABLE:
-            return JSONResponse(content={"error": "Service unavailable"}, status_code=503)
+            return JSONResponse(content=_UNAVAILABLE_BODY, status_code=503)
         if tac == _WRONG_ACCOUNT:
             return JSONResponse(content=_INTERNAL_ERROR_BODY, status_code=500)
         signature_ok = tac is not None and verify(cast(TAC, tac).config.auth_token)
@@ -610,6 +641,90 @@ class TACFastAPIServer:
         tac._enable_account_sid_in_callback_urls()
         tac._tag_logs_with_account_sid()
         return tac, account_sid
+
+    async def _authorize_websocket(
+        self, websocket: WebSocket
+    ) -> tuple[TAC, VoiceChannel, str] | None:
+        """Find a voice WebSocket's tenant and check its signature before the
+        upgrade. If a check fails, refuse the handshake and return `None`."""
+        outcome: tuple[TAC, VoiceChannel, str] | int
+        host_header = websocket.headers.get("x-forwarded-host") or websocket.headers.get("host")
+        account_sids = websocket.query_params.getlist("accountSid")
+        account_sid = account_sids[0] if len(account_sids) == 1 else None
+        signature = websocket.headers.get("x-twilio-signature")
+        if not (host_header or "").split(",")[0].strip():
+            logger.warning("WebSocket connection rejected: missing host header")
+            outcome = 403
+        elif account_sid is None or not _ACCOUNT_SID_PATTERN.fullmatch(account_sid):
+            logger.warning("WebSocket connection rejected: missing or invalid accountSid")
+            outcome = 403
+        elif not signature:
+            logger.warning(
+                "WebSocket connection rejected: missing signature", account_sid=account_sid
+            )
+            outcome = 403
+        else:
+            try:
+                outcome = await self._websocket_tenant(websocket, account_sid, signature)
+            except Exception as e:
+                logger.error(
+                    "WebSocket connection failed", account_sid=account_sid, **error_log_fields(e)
+                )
+                outcome = 500
+        if isinstance(outcome, int):
+            await _refuse_websocket(websocket, outcome, _REFUSAL_BODIES[outcome])
+            return None
+        return outcome
+
+    async def _websocket_tenant(
+        self, websocket: WebSocket, account_sid: str, signature: str
+    ) -> tuple[TAC, VoiceChannel, str] | int:
+        """The tenant TAC and voice channel a WebSocket is for, or the HTTP
+        status to refuse it with."""
+        url, params = _build_websocket_url_and_params(websocket)
+        full_url = _raw_websocket_url(websocket)
+        checked: dict[str, bool] = {}
+
+        def verify(auth_token: str) -> bool:
+            if auth_token not in checked:
+                validator = RequestValidator(auth_token)
+                # Twilio may sign the URL with its query folded into params,
+                # or the full URL with no params; accept either.
+                checked[auth_token] = signature_matches(
+                    validator, url, params, signature
+                ) or signature_matches(validator, full_url, {}, signature)
+            return checked[auth_token]
+
+        tac = await self._look_up_tenant(account_sid, verify)
+        if tac == _UNAVAILABLE or tac == _WRONG_ACCOUNT:
+            return 503
+        if tac is None and False not in checked.values():
+            logger.warning(
+                "WebSocket connection rejected: unknown account", account_sid=account_sid
+            )
+            return 403
+        if tac is None or not verify(cast(TAC, tac).config.auth_token):
+            logger.warning(
+                "WebSocket connection rejected: invalid Twilio signature",
+                account_sid=account_sid,
+                has_signature=True,
+            )
+            return 403
+        assert isinstance(tac, TAC)
+
+        vc = _voice_channel_of(tac)
+        mismatch = self._mismatched_voice_path(tac)
+        if vc is None or mismatch is not None:
+            fields: dict[str, Any] = {"account_sid": account_sid}
+            if mismatch:
+                fields["field"] = mismatch
+            logger.error(
+                "WebSocket for a tenant whose voice channel is missing or misconfigured", **fields
+            )
+            return 503
+        tac._enable_account_sid_in_callback_urls()
+        tac._tag_logs_with_account_sid()
+        return tac, vc, account_sid
 
     async def _serve(
         self, request: Request, handler: Callable[[TAC], Awaitable[Response]]
@@ -654,11 +769,7 @@ class TACFastAPIServer:
         config = self.config
         paths = self.voice_paths
 
-        def voice_of(tac: TAC) -> VoiceChannel | None:
-            from tac.channels.voice import VoiceChannel
-
-            channel = tac.get_channel("VOICE")
-            return channel if isinstance(channel, VoiceChannel) else None
+        voice_of = _voice_channel_of
 
         def no_voice() -> Response:
             return JSONResponse(content={"error": "Voice channel not available"}, status_code=500)
@@ -738,65 +849,12 @@ class TACFastAPIServer:
         @app.websocket(paths["voice_websocket_path"])
         async def websocket_endpoint(websocket: WebSocket) -> None:
             """Hand a voice WebSocket to the voice channel of the tenant it names."""
-            account_sid = websocket.query_params.get("accountSid")
-            if account_sid is None or not _ACCOUNT_SID_PATTERN.fullmatch(account_sid):
-                logger.warning("WebSocket connection rejected: missing or invalid accountSid")
-                await websocket.close(code=1008, reason="Invalid request")
+            authorized = await self._authorize_websocket(websocket)
+            if authorized is None:
                 return
-            signature = websocket.headers.get("x-twilio-signature")
-            if not signature:
-                logger.warning(
-                    "WebSocket connection rejected: missing signature", account_sid=account_sid
-                )
-                await websocket.close(code=1008, reason="Invalid signature")
+            tac, vc, account_sid = authorized
+            if not await _accept_checked(websocket):
                 return
-
-            url, params = _build_websocket_url_and_params(websocket)
-            full_url = f"{url}?{websocket.url.query}"
-            checked: dict[str, bool] = {}
-
-            def verify(auth_token: str) -> bool:
-                if auth_token not in checked:
-                    validator = RequestValidator(auth_token)
-                    # Twilio may sign the URL with its query folded into params,
-                    # or the full URL with no params; accept either.
-                    checked[auth_token] = signature_matches(
-                        validator, url, params, signature
-                    ) or signature_matches(validator, full_url, {}, signature)
-                return checked[auth_token]
-
-            tac = await self._look_up_tenant(account_sid, verify)
-            if tac == _UNAVAILABLE or tac == _WRONG_ACCOUNT:
-                await websocket.close(code=1011, reason="Service unavailable")
-                return
-            if tac is None and False not in checked.values():
-                logger.warning(
-                    "WebSocket connection rejected: unknown account", account_sid=account_sid
-                )
-                await websocket.close(code=1008, reason="Invalid signature")
-                return
-            if tac is None or not verify(cast(TAC, tac).config.auth_token):
-                logger.warning(
-                    "WebSocket connection rejected: invalid Twilio signature",
-                    account_sid=account_sid,
-                    has_signature=True,
-                )
-                await websocket.close(code=1008, reason="Invalid signature")
-                return
-            assert isinstance(tac, TAC)
-
-            vc = voice_of(tac)
-            mismatch = self._mismatched_voice_path(tac)
-            if vc is None or mismatch is not None:
-                logger.error(
-                    "WebSocket for a tenant whose voice channel is missing or misconfigured",
-                    account_sid=account_sid,
-                )
-                await websocket.close(code=1011, reason="Voice channel not available")
-                return
-            tac._enable_account_sid_in_callback_urls()
-            tac._tag_logs_with_account_sid()
-
             release = tac.track_activity()
             try:
                 with log_context(account_sid=account_sid):
