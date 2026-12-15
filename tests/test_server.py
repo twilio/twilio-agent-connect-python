@@ -147,13 +147,12 @@ class TestVoiceUrlConfigValidationAtStartup:
         TACFastAPIServer(tac=tac)  # no raise
 
     def test_raises_when_call_event_path_missing_leading_slash(self) -> None:
-        """'hooks/calls' would build 'https://example.comhooks/calls/status'."""
-        from tac.channels.voice import VoiceChannel
-        from tac.server import TACFastAPIServer
+        """'hooks/calls' would build 'https://example.comhooks/calls/status'.
 
-        tac = TAC({**get_test_config(), "voice_call_event_path": "hooks/calls"})
+        TACConfig rejects it, before any server is built.
+        """
         with pytest.raises(ValueError, match="must start with"):
-            TACFastAPIServer(tac=tac, voice_channel=VoiceChannel(tac))
+            TAC({**get_test_config(), "voice_call_event_path": "hooks/calls"})
 
     def test_raises_when_derived_call_event_path_collides(self) -> None:
         """Checked on the derived /status path — why this collision is invisible."""
@@ -1139,6 +1138,73 @@ class TestSignatureValidation:
         async with AsyncClient(transport=transport, base_url="http://test") as client:
             resp = await client.post("/ci-webhook", json={"event": "test"})
         assert resp.status_code == 403
+
+    @pytest.mark.asyncio
+    async def test_cintel_webhook_returns_400_when_conversation_intelligence_is_off(self) -> None:
+        response = await self._post_signed_cintel(TAC(get_test_config()))
+        assert response.status_code == 400
+        assert response.json()["error"] == "Conversation Intelligence is not enabled"
+
+    @pytest.mark.asyncio
+    async def test_cintel_webhook_returns_500_without_the_error_message_when_it_throws(
+        self,
+    ) -> None:
+        from unittest.mock import AsyncMock, patch
+
+        tac = TAC(get_test_config())
+        tac.ci_processor = object()  # type: ignore[assignment]
+        failing = AsyncMock(side_effect=RuntimeError("secret detail"))
+        with patch.object(TAC, "process_cintel_event", failing):
+            response = await self._post_signed_cintel(tac)
+        assert response.status_code == 500
+        assert response.json() == {"error": "Internal server error"}
+
+    @pytest.mark.asyncio
+    async def test_cintel_webhook_skips_a_leading_byte_order_mark(self) -> None:
+        from unittest.mock import AsyncMock, MagicMock, patch
+
+        tac = TAC(get_test_config())
+        tac.ci_processor = object()  # type: ignore[assignment]
+        process = AsyncMock(return_value=MagicMock(model_dump=lambda: {"status": "ok"}))
+        with patch.object(TAC, "process_cintel_event", process):
+            response = await self._post_signed_cintel(
+                tac, "\ufeff".encode() + b'{"accountId": "ACtest123"}'
+            )
+        assert response.status_code == 200
+        process.assert_awaited_once_with({"accountId": "ACtest123"})
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("constant", ["NaN", "Infinity", "-Infinity"])
+    async def test_cintel_webhook_treats_nan_and_infinity_as_invalid_json(
+        self, constant: str
+    ) -> None:
+        from unittest.mock import AsyncMock, patch
+
+        tac = TAC(get_test_config())
+        tac.ci_processor = object()  # type: ignore[assignment]
+        process = AsyncMock()
+        with patch.object(TAC, "process_cintel_event", process):
+            response = await self._post_signed_cintel(tac, f'{{"a": {constant}}}'.encode())
+        assert response.status_code == 500
+        process.assert_not_awaited()
+
+    async def _post_signed_cintel(
+        self, tac: TAC, raw: bytes = b'{"accountId": "ACtest123"}'
+    ) -> Any:
+        from httpx import ASGITransport, AsyncClient
+
+        from tac.server import TACFastAPIServer
+
+        server = TACFastAPIServer(tac=tac, config=TACServerConfig(cintel_webhook_path="/ci"))
+        signed_url, signature = sign_json_webhook("http://test/ci", raw)
+        async with AsyncClient(
+            transport=ASGITransport(app=server.app), base_url="http://test"
+        ) as c:
+            return await c.post(
+                signed_url,
+                content=raw,
+                headers={"content-type": "application/json", "X-Twilio-Signature": signature},
+            )
 
     @pytest.mark.asyncio
     async def test_custom_routes_not_affected(self) -> None:
