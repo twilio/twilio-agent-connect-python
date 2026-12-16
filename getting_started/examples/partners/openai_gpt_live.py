@@ -26,11 +26,13 @@ Env vars required:
 - OPENAI_API_KEY
 
 Install the extra dependencies this example needs:
-    pip install "tac[server,gpt-live]"
+    pip install "twilio-agent-connect[server,gpt-live]"
 
 Usage:
-    python openai_gpt_live.py                    # inbound only
-    python openai_gpt_live.py --to +16505551234  # place an outbound call
+    uv run getting_started/examples/partners/openai_gpt_live.py  # inbound only
+    # also place an outbound call — make sure you have permission to call
+    # this number; unsolicited calls risk the number being flagged as spam
+    uv run getting_started/examples/partners/openai_gpt_live.py --to +16505551234
 """
 
 import argparse

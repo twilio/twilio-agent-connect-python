@@ -8,7 +8,7 @@ Requires ``OPENAI_API_KEY`` and ``TWILIO_RCS_SENDER_ID`` (or ``TWILIO_RCS_SENDER
 to standard TAC env vars.
 
 Usage:
-    python rcs.py
+    uv run getting_started/examples/features/rcs.py
 
 Then send messages to your Twilio RCS agent from your phone.
 """

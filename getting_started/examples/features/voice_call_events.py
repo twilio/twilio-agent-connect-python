@@ -19,7 +19,7 @@ Env vars:
 - TWILIO_VOICE_PUBLIC_DOMAIN (ngrok or similar)
 
 Usage:
-    python voice_call_events.py --to +16505551234
+    uv run getting_started/examples/features/voice_call_events.py --to +16505551234
 """
 
 import argparse

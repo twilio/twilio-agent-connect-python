@@ -8,7 +8,7 @@ Requires ``OPENAI_API_KEY`` and ``TWILIO_WHATSAPP_NUMBER`` (or ``TWILIO_WHATSAPP
 addition to standard TAC env vars.
 
 Usage:
-    python whatsapp.py
+    uv run getting_started/examples/features/whatsapp.py
 
 Then send messages to your Twilio WhatsApp number from your phone.
 """

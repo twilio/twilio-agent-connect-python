@@ -28,13 +28,13 @@ Env vars required:
 - OPENAI_API_KEY
 
 Install the extra dependencies this example needs:
-    pip install "tac[server,openai-realtime]"
+    pip install "twilio-agent-connect[server,openai-realtime]"
 
 Usage:
-    python openai_realtime.py                    # inbound only
+    uv run getting_started/examples/partners/openai_realtime.py  # inbound only
     # also place an outbound call — make sure you have permission to call
     # this number; unsolicited calls risk the number being flagged as spam
-    python openai_realtime.py --to +16505551234
+    uv run getting_started/examples/partners/openai_realtime.py --to +16505551234
 """
 
 import argparse

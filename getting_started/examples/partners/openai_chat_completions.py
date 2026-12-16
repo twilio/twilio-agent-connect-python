@@ -2,7 +2,7 @@
 Example: Using OpenAI Chat Completions API with TAC Memory Injection
 
 Demonstrates how to use with_tac_memory with the Chat Completions API.
-For the Responses API, see responses_api.py.
+For the Responses API, see openai_responses_api.py.
 """
 
 import os
