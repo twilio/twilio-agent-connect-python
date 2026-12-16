@@ -10,14 +10,11 @@ import atexit
 import os
 import threading
 from importlib.metadata import version
-from typing import TYPE_CHECKING, Any
+from typing import Any, Protocol
 
 from segment.analytics import Client
 
 from tac.core.logging import ContextLogger, get_logger
-
-if TYPE_CHECKING:
-    from tac.core.config import TACConfig
 
 # Segment stamps only its own library name on an event, so events need an
 # explicit marker naming the package that produced them.
@@ -89,7 +86,21 @@ def _get_client() -> Client | None:
         return _client
 
 
-def track_event(event: str, config: "TACConfig", **properties: Any) -> None:
+class _AnalyticsConfig(Protocol):
+    """The only `TACConfig` fields analytics may read.
+
+    The config also holds credentials, so `track_event` is typed against this
+    rather than `TACConfig` to keep them out of its reach.
+    """
+
+    @property
+    def account_sid(self) -> str: ...
+
+    @property
+    def _account_sid_in_callback_urls(self) -> bool: ...
+
+
+def track_event(event: str, config: _AnalyticsConfig, **properties: Any) -> None:
     """Record a telemetry event. Never raises.
 
     A property whose value is ``None`` is dropped rather than sent. Every
@@ -116,8 +127,8 @@ def track_event(event: str, config: "TACConfig", **properties: Any) -> None:
             # SDK-owned properties last so a caller-supplied value cannot
             # displace them.
             properties={
-                "account_sid": account_sid,
                 **{k: v for k, v in properties.items() if v is not None},
+                "account_sid": account_sid,
                 # Only a multi-tenant server or the instance cache tags
                 # callback URLs, so the tag doubles as the multi-tenant marker.
                 "multi_tenant_enabled": config._account_sid_in_callback_urls,

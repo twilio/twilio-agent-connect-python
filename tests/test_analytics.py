@@ -125,6 +125,16 @@ class TestTrackEvent:
             "sdk_package",
         }
 
+    def test_sends_no_credentials_from_the_config(self, mock_client: MagicMock) -> None:
+        config = config_for("AC123", multi_tenant=True)
+
+        track_event("Message Received", config, channel="sms", conversation_id="conv-1")
+
+        sent = repr(only(mock_client, "Message Received"))
+        for secret in (config.auth_token, config.api_key, config.api_secret):
+            assert secret
+            assert secret not in sent
+
     @pytest.mark.parametrize("multi_tenant", [False, True])
     def test_multi_tenant_enabled_follows_the_config(
         self, mock_client: MagicMock, multi_tenant: bool
@@ -138,10 +148,23 @@ class TestTrackEvent:
             is multi_tenant
         )
 
-    def test_caller_cannot_override_multi_tenant_enabled(self, mock_client: MagicMock) -> None:
-        track_event("Message Received", config_for("AC123"), multi_tenant_enabled=True)
+    def test_caller_cannot_override_sdk_owned_properties(self, mock_client: MagicMock) -> None:
+        track_event(
+            "Message Received",
+            config_for("AC123"),
+            account_sid="ACother",
+            multi_tenant_enabled=True,
+            sdk_version="0.0.0",
+            sdk_package="other",
+        )
 
-        assert only(mock_client, "Message Received")["properties"]["multi_tenant_enabled"] is False
+        call = only(mock_client, "Message Received")
+        assert call["anonymous_id"] == "AC123"
+        properties = call["properties"]
+        assert properties["account_sid"] == "AC123"
+        assert properties["multi_tenant_enabled"] is False
+        assert properties["sdk_version"] != "0.0.0"
+        assert properties["sdk_package"] == "twilio-agent-connect-python"
 
     def test_none_valued_properties_are_dropped(self, mock_client: MagicMock) -> None:
         """Omitting a property is always accepted; a null against a typed
