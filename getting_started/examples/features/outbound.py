@@ -6,16 +6,17 @@ RCS message, WhatsApp message, or places a voice call, then handles the full
 conversation loop with the OpenAI Agents SDK.
 
 Usage:
-    python outbound.py --to +16505551234 --channel sms --message "Hello!"
-    python outbound.py --to +16505551234 --channel rcs --message "Hello!"
-    python outbound.py --to whatsapp:+16505551234 --channel whatsapp --message "Hello!"
-    python outbound.py --to +16505551234 --channel voice
-    python outbound.py --to +16505551234 --channel voice --welcome-greeting "Hi there!"
+    cd getting_started/examples/features
+    uv run outbound.py --to +16505551234 --channel sms --message "Hello!"
+    uv run outbound.py --to +16505551234 --channel rcs --message "Hello!"
+    uv run outbound.py --to whatsapp:+16505551234 --channel whatsapp --message "Hello!"
+    uv run outbound.py --to +16505551234 --channel voice
+    uv run outbound.py --to +16505551234 --channel voice --welcome-greeting "Hi there!"
 
     # Send from a non-default sender (must be in TWILIO_PHONE_NUMBERS /
     # TWILIO_RCS_SENDER_IDS / TWILIO_WHATSAPP_NUMBERS)
-    python outbound.py --to +16505551234 --channel sms --message "Hello!" --from +14440000000
-    python outbound.py --to +16505551234 --channel voice --from +14440000000
+    uv run outbound.py --to +16505551234 --channel sms --message "Hello!" --from +14440000000
+    uv run outbound.py --to +16505551234 --channel voice --from +14440000000
 
 Requires ``OPENAI_API_KEY`` in addition to the usual TAC env vars.
 For voice calls, ``TWILIO_VOICE_PUBLIC_DOMAIN`` must also be set (e.g. via ngrok).

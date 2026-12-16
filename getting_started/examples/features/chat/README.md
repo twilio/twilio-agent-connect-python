@@ -4,7 +4,7 @@ Example demonstrating ChatChannel integration with Twilio Agent Connect. Uses th
 
 ## Setup
 
-1. Copy `.env.example` to `../.env` (in the `getting_started/examples` directory) and fill in your credentials:
+1. Copy `.env.example` to `../../.env` (in the `getting_started/examples` directory) and fill in your credentials:
    - Standard TAC credentials (Account SID, Auth Token, API credentials, Conversation Configuration ID)
    - `TWILIO_CONVERSATIONS_SERVICE_SID` — Conversations v1 Service SID (starts with IS, **not** the Conversation Orchestrator configuration ID)
    - `OPENAI_API_KEY` — OpenAI API key

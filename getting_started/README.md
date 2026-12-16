@@ -28,7 +28,7 @@ The wizard will:
 
 **Option 2: Manual Setup**
 
-Create services manually through the [Twilio Console](https://1console.twilio.com/). For a complete walkthrough — including which credentials to gather, how to configure SMS and Voice webhooks, and step-by-step Console navigation — see the [TAC Quickstart](https://www.twilio.com/docs/platform/tac/quickstart).
+Create services manually through the [Twilio Console](https://1console.twilio.com/). For a complete walkthrough — including which credentials to gather, how to configure SMS and Voice webhooks, and step-by-step Console navigation — see the [TAC Quickstart](https://www.twilio.com/docs/conversations/agent-connect/quickstart).
 
 ## Step 2: Choose an Example
 
@@ -63,8 +63,10 @@ Production-ready examples integrating TAC with partner SDKs:
 - **`outbound.py`**: Agent-initiated outbound conversations via SMS, RCS, WhatsApp, or Voice channels
 - **`voice_dtmf.py`**: Keypad input over ConversationRelay — collect an account number digit by digit and hand it to the agent as context
 - **`voice_call_events.py`**: Answering machine detection, recording, and call disposition on outbound calls — hang up on voicemail, track which calls went unreached
+- **`voice_twiml_customization.py`**: Customize ConversationRelay TwiML attributes, channel-wide and per call
 - **`chat/`**: Twilio Conversations (Chat) channel examples
 - **`relay_only.py`**: ConversationRelay-only mode — get started with voice using just ConversationRelay
+- **`multi_tenant/`**: One server answering webhooks for several Twilio accounts, one TAC per account
 - **`dashboard/`**: Real-time observation dashboard for monitoring active sessions, message history, and agent context during development
 
 ## Step 3: Run an Example
@@ -114,6 +116,26 @@ ngrok http 8000
 Update `TWILIO_VOICE_PUBLIC_DOMAIN` in your `.env` file with the ngrok URL (without `https://`).
 
 Restart the server to pick up the new configuration.
+
+### Configure Twilio Webhooks
+
+Point Twilio at your ngrok URL (replace `abc123.ngrok.io` with yours).
+
+**SMS:**
+
+1. In the [Console](https://1console.twilio.com/), go to **Products & services** > **Conversation Orchestrator** > **Conversation Configurations**.
+2. Select your conversation configuration.
+3. In the **Overview** tab, click **Edit**.
+4. Set **Webhook > Callback method** to `https://abc123.ngrok.io/webhook` with HTTP method `POST`.
+5. Click **Save changes**.
+
+**Voice:**
+
+1. In the [Console](https://1console.twilio.com/), go to **Products & services** > **Numbers & senders**.
+2. Select your Twilio phone number.
+3. Under **Voice configuration**, set the webhook URL to `https://abc123.ngrok.io/twiml` with HTTP method `POST`.
+
+Then text or call your Twilio number.
 
 ## Environment Variables
 
