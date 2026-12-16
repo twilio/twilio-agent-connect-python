@@ -11,6 +11,7 @@ from tac.server.signature_validation import (
     _build_url,
     _build_websocket_url_and_params,
     _http_scheme_to_ws,
+    _WebSocketRefused,
     build_http_signature_dependency,
     build_websocket_signature_dependency,
     validate_twilio_webhook,
@@ -451,7 +452,7 @@ class TestBuildWebsocketSignatureDependency:
         websocket.close.assert_not_called()
 
     @pytest.mark.asyncio
-    async def test_missing_signature_closes_with_1008(self) -> None:
+    async def test_missing_signature_refuses_with_403(self) -> None:
         dep = build_websocket_signature_dependency("test_token")
 
         websocket = AsyncMock()
@@ -461,13 +462,14 @@ class TestBuildWebsocketSignatureDependency:
         websocket.url.scheme = "ws"
         websocket.url.netloc = "testserver"
 
-        with pytest.raises(WebSocketDisconnect) as exc_info:
+        with pytest.raises(_WebSocketRefused) as refused:
             await dep(websocket)
-        assert exc_info.value.code == 1008
-        websocket.close.assert_called_once_with(code=1008, reason="Missing Twilio signature")
+        assert refused.value.status_code == 403
+        assert refused.value.body == {"error": "Invalid webhook signature"}
+        websocket.close.assert_not_called()
 
     @pytest.mark.asyncio
-    async def test_invalid_signature_closes_with_1008(self) -> None:
+    async def test_invalid_signature_refuses_with_403(self) -> None:
         dep = build_websocket_signature_dependency("test_token")
 
         websocket = AsyncMock()
@@ -477,7 +479,28 @@ class TestBuildWebsocketSignatureDependency:
         websocket.url.scheme = "wss"
         websocket.url.netloc = "testserver"
 
-        with pytest.raises(WebSocketDisconnect) as exc_info:
+        with pytest.raises(_WebSocketRefused) as refused:
             await dep(websocket)
-        assert exc_info.value.code == 1008
-        websocket.close.assert_called_once_with(code=1008, reason="Invalid Twilio signature")
+        assert refused.value.status_code == 403
+        assert refused.value.body == {"error": "Invalid webhook signature"}
+        websocket.close.assert_not_called()
+
+    def test_refuses_the_handshake_with_403_and_no_body_on_an_app_without_the_handler(
+        self,
+    ) -> None:
+        from fastapi import Depends, FastAPI, WebSocket
+        from fastapi.testclient import TestClient
+
+        app = FastAPI()
+
+        @app.websocket("/ws")
+        async def ws_endpoint(
+            websocket: WebSocket,
+            _: None = Depends(build_websocket_signature_dependency("test_token")),
+        ) -> None:
+            await websocket.accept()
+
+        with pytest.raises(WebSocketDisconnect) as refused:
+            with TestClient(app).websocket_connect("/ws"):
+                pass
+        assert refused.value.code == 1008

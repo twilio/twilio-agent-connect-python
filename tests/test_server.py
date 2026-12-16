@@ -451,13 +451,29 @@ class TestFastAPIWebSocketAdapter:
         from unittest.mock import AsyncMock
 
         from fastapi import WebSocket
+        from starlette.websockets import WebSocketState
 
         from tac.server import FastAPIWebSocketAdapter
 
         mock_ws = AsyncMock(spec=WebSocket)
+        mock_ws.application_state = WebSocketState.CONNECTING
         adapter = FastAPIWebSocketAdapter(mock_ws)
         await adapter.accept()
         mock_ws.accept.assert_called_once()
+
+    @pytest.mark.asyncio
+    async def test_accept_is_a_no_op_on_a_socket_the_server_accepted(self) -> None:
+        from unittest.mock import AsyncMock
+
+        from fastapi import WebSocket
+        from starlette.websockets import WebSocketState
+
+        from tac.server import FastAPIWebSocketAdapter
+
+        mock_ws = AsyncMock(spec=WebSocket)
+        mock_ws.application_state = WebSocketState.CONNECTED
+        await FastAPIWebSocketAdapter(mock_ws).accept()
+        mock_ws.accept.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_receive_json(self) -> None:
@@ -711,9 +727,9 @@ class TestTACFastAPIServer:
 
         route_paths = [r.path for r in app.routes if hasattr(r, "path")]
         assert "/webhook" in route_paths
-        # No voice routes
         assert "/twiml" not in route_paths
-        assert "/ws" not in route_paths
+        # Registered so an upgrade gets a 503, not a bare 403.
+        assert "/ws" in route_paths
 
     def test_create_app_with_cintel(self) -> None:
         from tac.server import TACFastAPIServer
@@ -1251,41 +1267,123 @@ class TestSignatureValidation:
             pass
         assert connected
 
-    def test_websocket_rejects_missing_signature(self) -> None:
-        from fastapi import WebSocketDisconnect
-        from fastapi.testclient import TestClient
-
+    def _voice_server(self, *, voice: bool = True) -> Any:
         from tac.channels.voice import VoiceChannel
         from tac.server import TACFastAPIServer
 
         tac = TAC(get_test_config())
-        server = TACFastAPIServer(
+        return TACFastAPIServer(
             tac=tac,
             config=TACServerConfig(),
-            voice_channel=VoiceChannel(tac),
+            voice_channel=VoiceChannel(tac) if voice else None,
         )
-        client = TestClient(server.app)
-        with pytest.raises(WebSocketDisconnect):
+
+    def test_websocket_rejects_missing_signature(self) -> None:
+        from fastapi.testclient import TestClient
+        from starlette.testclient import WebSocketDenialResponse
+
+        client = TestClient(self._voice_server().app)
+        with pytest.raises(WebSocketDenialResponse) as refused:
             with client.websocket_connect("/ws"):
                 pass
+        assert refused.value.status_code == 403
+        assert refused.value.json() == {"error": "Invalid webhook signature"}
 
     def test_websocket_rejects_invalid_signature(self) -> None:
-        from fastapi import WebSocketDisconnect
         from fastapi.testclient import TestClient
+        from starlette.testclient import WebSocketDenialResponse
 
-        from tac.channels.voice import VoiceChannel
-        from tac.server import TACFastAPIServer
-
-        tac = TAC(get_test_config())
-        server = TACFastAPIServer(
-            tac=tac,
-            config=TACServerConfig(),
-            voice_channel=VoiceChannel(tac),
-        )
-        client = TestClient(server.app)
-        with pytest.raises(WebSocketDisconnect):
+        client = TestClient(self._voice_server().app)
+        with pytest.raises(WebSocketDenialResponse) as refused:
             with client.websocket_connect("/ws", headers={"X-Twilio-Signature": "invalid"}):
                 pass
+        assert refused.value.status_code == 403
+        assert refused.value.json() == {"error": "Invalid webhook signature"}
+
+    def test_websocket_refused_with_503_when_no_voice_channel_is_registered(self) -> None:
+        from fastapi.testclient import TestClient
+        from starlette.testclient import WebSocketDenialResponse
+
+        client = TestClient(self._voice_server(voice=False).app)
+        signature = compute_signature("ws://testserver/ws")
+        with pytest.raises(WebSocketDenialResponse) as refused:
+            with client.websocket_connect("/ws", headers={"x-twilio-signature": signature}):
+                pass
+        assert refused.value.status_code == 503
+        assert refused.value.json() == {"error": "Service unavailable"}
+
+    def test_websocket_with_a_bad_signature_is_refused_before_the_no_voice_channel_check(
+        self,
+    ) -> None:
+        from fastapi.testclient import TestClient
+        from starlette.testclient import WebSocketDenialResponse
+
+        client = TestClient(self._voice_server(voice=False).app)
+        with pytest.raises(WebSocketDenialResponse) as refused:
+            with client.websocket_connect("/ws", headers={"x-twilio-signature": "invalid"}):
+                pass
+        assert refused.value.status_code == 403
+
+    def test_websocket_without_a_host_is_refused_with_403(self) -> None:
+        from fastapi.testclient import TestClient
+        from starlette.testclient import WebSocketDenialResponse
+
+        client = TestClient(self._voice_server().app)
+        headers = {"host": "", "x-twilio-signature": compute_signature("ws://testserver/ws")}
+        with _capture_tac_logs() as records, pytest.raises(WebSocketDenialResponse) as refused:
+            with client.websocket_connect("/ws", headers=headers):
+                pass
+        assert refused.value.status_code == 403
+        assert refused.value.json() == {"error": "Invalid webhook signature"}
+        assert "WebSocket connection rejected: missing host header" in [
+            r.getMessage() for r in records
+        ]
+
+    def test_websocket_check_that_throws_is_logged_and_refused_with_500(self) -> None:
+        from fastapi.testclient import TestClient
+        from starlette.testclient import WebSocketDenialResponse
+
+        client = TestClient(self._voice_server().app)
+        headers = {"x-twilio-signature": compute_signature("ws://testserver/ws")}
+        with (
+            patch(
+                "tac.server.signature_validation.signature_matches",
+                side_effect=RuntimeError("secret detail"),
+            ),
+            _capture_tac_logs() as records,
+            pytest.raises(WebSocketDenialResponse) as refused,
+        ):
+            with client.websocket_connect("/ws", headers=headers):
+                pass
+        assert refused.value.status_code == 500
+        assert refused.value.json() == {"error": "Internal server error"}
+        assert "secret detail" not in refused.value.text
+        assert "WebSocket connection failed" in [r.getMessage() for r in records]
+
+    @pytest.mark.asyncio
+    async def test_websocket_refused_with_403_on_a_real_server(self) -> None:
+        from tests.real_server import handshake, running
+
+        server = self._voice_server()
+        async with running(server.app) as port:
+            status, body = await handshake(port, "/ws", {"X-Twilio-Signature": "invalid"})
+        assert status == 403
+        assert body == b'{"error":"Invalid webhook signature"}'
+
+    def test_websocket_falls_back_to_a_bare_close_without_the_denial_extension(self) -> None:
+        from fastapi.testclient import TestClient
+        from starlette.types import Receive, Scope, Send
+        from starlette.websockets import WebSocketDisconnect
+
+        app = self._voice_server().app
+
+        async def without_extension(scope: Scope, receive: Receive, send: Send) -> None:
+            await app({**scope, "extensions": {}}, receive, send)
+
+        with pytest.raises(WebSocketDisconnect) as closed:
+            with TestClient(without_extension).websocket_connect("/ws"):
+                pass
+        assert closed.value.code == 1008
 
 
 class TestTwiMLCustomizerEndToEnd:

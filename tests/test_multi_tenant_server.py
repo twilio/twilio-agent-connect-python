@@ -13,7 +13,8 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 from httpx import ASGITransport, AsyncClient, Response
-from starlette.websockets import WebSocketDisconnect
+from starlette.testclient import WebSocketDenialResponse
+from starlette.websockets import WebSocket, WebSocketDisconnect
 from twilio.request_validator import RequestValidator
 
 from tac import TAC, SignatureCheck, TACConfigurationResult, create_tac_instance_cache
@@ -21,6 +22,7 @@ from tac.channels.sms import SMSChannel
 from tac.channels.voice import VoiceChannel
 from tac.models.conversation import Communication
 from tac.server import TACFastAPIServer, TACServerConfig
+from tests.real_server import handshake, running, upgrade_request
 
 SID_A = "AC" + "a" * 32
 SID_B = "AC" + "b" * 32
@@ -1020,6 +1022,18 @@ class TestWebSocket:
         headers = {} if signature is None else {"x-twilio-signature": signature}
         return TestClient(server.app).websocket_connect(path, headers=headers)
 
+    def _refused(
+        self, server: TACFastAPIServer, path: str, headers: dict[str, str]
+    ) -> WebSocketDenialResponse:
+        with pytest.raises(WebSocketDenialResponse) as refused:
+            with TestClient(server.app).websocket_connect(path, headers=headers):
+                pass
+        return refused.value
+
+    def _signed(self, sid: str = SID_A, token: str = TOKEN_A) -> dict[str, str]:
+        signature = ws_signature(token, "ws://testserver/ws", {"accountSid": sid})
+        return {"x-twilio-signature": signature}
+
     def _patched_handler(
         self, seen: list[tuple[TAC, bool, dict[str, object]]]
     ) -> Callable[..., Awaitable[None]]:
@@ -1054,29 +1068,34 @@ class TestWebSocket:
         assert len(seen) == 1
 
     @pytest.mark.parametrize(
-        ("sid", "token", "code"),
+        ("sid", "token"),
         [
-            (None, TOKEN_A, 1008),  # no accountSid
-            ("ACnot-a-sid", TOKEN_A, 1008),  # malformed
-            (SID_UNKNOWN, TOKEN_A, 1008),  # unknown account
-            (SID_A, TOKEN_B, 1008),  # wrong token
+            (None, TOKEN_A),  # no accountSid
+            ("ACnot-a-sid", TOKEN_A),  # malformed
+            (SID_UNKNOWN, TOKEN_A),  # unknown account
+            (SID_A, TOKEN_B),  # wrong token
         ],
     )
-    def test_rejects_the_upgrade(self, sid: str | None, token: str, code: int) -> None:
+    def test_refuses_the_handshake_with_403(self, sid: str | None, token: str) -> None:
         server = make_server(Tenants(make_tac(SID_A)))
         params = {} if sid is None else {"accountSid": sid}
         signature = ws_signature(token, "ws://testserver/ws", params)
-        with pytest.raises(WebSocketDisconnect) as closed:
-            with self._connect(server, sid, signature):
-                pass
-        assert closed.value.code == code
+        path = "/ws" if sid is None else f"/ws?accountSid={sid}"
+        refused = self._refused(server, path, {"x-twilio-signature": signature})
+        assert refused.status_code == 403
+        assert refused.json() == {"error": "Invalid webhook signature"}
+
+    def test_refuses_a_repeated_account_sid_with_403(self) -> None:
+        tenants = Tenants(make_tac(SID_A))
+        server = make_server(tenants)
+        refused = self._refused(server, f"/ws?accountSid={SID_A}&accountSid={SID_A}", {})
+        assert refused.status_code == 403
+        assert tenants.calls == []
 
     def test_logs_a_bad_signature(self) -> None:
         server = make_server(Tenants(make_tac(SID_A)))
-        signature = ws_signature(TOKEN_B, "ws://testserver/ws", {"accountSid": SID_A})
-        with _capture_tac_logs() as records, pytest.raises(WebSocketDisconnect):
-            with self._connect(server, SID_A, signature):
-                pass
+        with _capture_tac_logs() as records:
+            self._refused(server, f"/ws?accountSid={SID_A}", self._signed(token=TOKEN_B))
         rejected: Any = next(
             r
             for r in records
@@ -1085,59 +1104,113 @@ class TestWebSocket:
         assert rejected.account_sid == SID_A
         assert rejected.has_signature is True
 
-    def test_rejects_a_missing_signature(self) -> None:
-        server = make_server(Tenants(make_tac(SID_A)))
-        with pytest.raises(WebSocketDisconnect) as closed:
-            with self._connect(server, SID_A, None):
-                pass
-        assert closed.value.code == 1008
+    def test_refuses_a_missing_signature_with_403_without_calling_get_tac(self) -> None:
+        tenants = Tenants(make_tac(SID_A))
+        server = make_server(tenants)
+        with _capture_tac_logs() as records:
+            refused = self._refused(server, f"/ws?accountSid={SID_A}", {})
+        assert refused.status_code == 403
+        assert tenants.calls == []
+        assert "WebSocket connection rejected: missing signature" in [
+            r.getMessage() for r in records
+        ]
+
+    def test_refuses_a_missing_host_with_403_before_the_lookup(self) -> None:
+        tenants = Tenants(make_tac(SID_A))
+        server = make_server(tenants)
+        with _capture_tac_logs() as records:
+            refused = self._refused(
+                server, f"/ws?accountSid={SID_A}", {"host": "", **self._signed()}
+            )
+        assert refused.status_code == 403
+        assert tenants.calls == []
+        assert "WebSocket connection rejected: missing host header" in [
+            r.getMessage() for r in records
+        ]
 
     def test_rejects_a_host_header_that_is_not_a_valid_url_host(self) -> None:
         server = make_server(Tenants(make_tac(SID_A)))
-        signature = ws_signature(TOKEN_A, "ws://testserver/ws", {"accountSid": SID_A})
-        headers = {"x-twilio-signature": signature, "x-forwarded-host": "example.com:99999"}
-        with pytest.raises(WebSocketDisconnect) as closed:
-            with TestClient(server.app).websocket_connect(
-                f"/ws?accountSid={SID_A}", headers=headers
-            ):
-                pass
-        assert closed.value.code == 1008
+        headers = {**self._signed(), "x-forwarded-host": "example.com:99999"}
+        assert self._refused(server, f"/ws?accountSid={SID_A}", headers).status_code == 403
 
-    def test_closes_with_1011_when_get_tac_raises(self) -> None:
+    def test_refuses_with_503_when_get_tac_raises(self) -> None:
         tenants = Tenants(make_tac(SID_A))
         tenants.errors[SID_A] = RuntimeError("down")
         server = make_server(tenants)
-        signature = ws_signature(TOKEN_A, "ws://testserver/ws", {"accountSid": SID_A})
-        with pytest.raises(WebSocketDisconnect) as closed:
-            with self._connect(server, SID_A, signature):
-                pass
-        assert closed.value.code == 1011
+        refused = self._refused(server, f"/ws?accountSid={SID_A}", self._signed())
+        assert refused.status_code == 503
+        assert refused.json() == {"error": "Service unavailable"}
 
-    def test_closes_with_1011_for_another_accounts_tac(self) -> None:
+    def test_refuses_with_503_for_another_accounts_tac(self) -> None:
         tac_b = make_tac(SID_B)
         server = TACFastAPIServer(get_tac=lambda sid, verify: tac_b, config=TACServerConfig())
-        signature = ws_signature(TOKEN_B, "ws://testserver/ws", {"accountSid": SID_A})
-        with _capture_tac_logs() as records, pytest.raises(WebSocketDisconnect) as closed:
-            with self._connect(server, SID_A, signature):
-                pass
-        assert closed.value.code == 1011
+        with _capture_tac_logs() as records:
+            refused = self._refused(server, f"/ws?accountSid={SID_A}", self._signed(token=TOKEN_B))
+        assert refused.status_code == 503
         assert "TAC lookup returned another account's TAC" in [r.getMessage() for r in records]
 
-    def test_closes_with_1011_for_a_tenant_with_no_voice_channel(self) -> None:
+    def test_refuses_with_503_for_a_tenant_with_no_voice_channel(self) -> None:
         server = make_server(Tenants(make_tac(SID_A, voice=False)))
-        signature = ws_signature(TOKEN_A, "ws://testserver/ws", {"accountSid": SID_A})
-        with pytest.raises(WebSocketDisconnect) as closed:
-            with self._connect(server, SID_A, signature):
-                pass
-        assert closed.value.code == 1011
+        refused = self._refused(server, f"/ws?accountSid={SID_A}", self._signed())
+        assert refused.status_code == 503
+        assert refused.json() == {"error": "Service unavailable"}
 
-    def test_closes_with_1011_when_the_tenant_voice_paths_differ(self) -> None:
+    def test_refuses_with_503_when_the_tenant_voice_paths_differ(self) -> None:
         server = make_server(Tenants(make_tac(SID_A, voice_action_path="/other")))
-        signature = ws_signature(TOKEN_A, "ws://testserver/ws", {"accountSid": SID_A})
-        with pytest.raises(WebSocketDisconnect) as closed:
-            with self._connect(server, SID_A, signature):
-                pass
-        assert closed.value.code == 1011
+        with _capture_tac_logs() as records:
+            refused = self._refused(server, f"/ws?accountSid={SID_A}", self._signed())
+        assert refused.status_code == 503
+        message = "WebSocket for a tenant whose voice channel is missing or misconfigured"
+        [logged] = [r for r in records if r.getMessage() == message]
+        assert logged.field == "voice_action_path"
+        assert logged.levelno == logging.ERROR
+
+    def test_marks_the_tenant_busy_before_accepting_the_socket(self) -> None:
+        tac = make_tac(SID_A)
+        server = make_server(Tenants(tac))
+        busy_at_accept: list[bool] = []
+        accept = WebSocket.accept
+
+        async def watched_accept(websocket: WebSocket, *args: Any, **kwargs: Any) -> None:
+            busy_at_accept.append(not tac.is_idle())
+            await accept(websocket, *args, **kwargs)
+
+        with (
+            patch.object(WebSocket, "accept", watched_accept),
+            patch.object(VoiceChannel, "handle_websocket", AsyncMock()),
+            TestClient(server.app).websocket_connect(
+                f"/ws?accountSid={SID_A}", headers=self._signed()
+            ),
+        ):
+            pass
+        assert busy_at_accept == [True]
+        assert tac.is_idle()
+
+    def test_logs_and_refuses_with_500_when_a_check_after_the_lookup_throws(self) -> None:
+        tac = make_tac(SID_A)
+        server = make_server(Tenants(tac))
+        with (
+            patch.object(TAC, "get_channel", side_effect=RuntimeError("secret detail")),
+            _capture_tac_logs() as records,
+        ):
+            refused = self._refused(server, f"/ws?accountSid={SID_A}", self._signed())
+        assert refused.status_code == 500
+        assert refused.json() == {"error": "Internal server error"}
+        [logged] = [r for r in records if r.getMessage() == "WebSocket connection failed"]
+        assert logged.account_sid == SID_A
+        assert tac.is_idle()
+
+    def test_tags_callback_urls_for_a_custom_get_tac_tenant_first_reached_over_the_websocket(
+        self,
+    ) -> None:
+        tac = make_tac(SID_A)
+        server = make_server(Tenants(tac))
+        assert "accountSid" not in tac.config._tag_callback_url("https://x.example.com/cb")
+        with patch.object(VoiceChannel, "handle_websocket", self._patched_handler([])):
+            with self._connect(server, SID_A, self._signed()["x-twilio-signature"]) as ws:
+                with pytest.raises(WebSocketDisconnect):
+                    ws.receive_text()
+        assert f"accountSid={SID_A}" in tac.config._tag_callback_url("https://x.example.com/cb")
 
     def test_keeps_the_tenant_busy_until_the_socket_closes(self) -> None:
         tac = make_tac(SID_A)
@@ -1154,6 +1227,94 @@ class TestWebSocket:
             with self._connect(server, SID_A, signature) as ws:
                 ws.send_json({"type": "setup"})
         assert busy_during == [True]
+        assert tac.is_idle()
+
+
+class TestWebSocketOverRealServer:
+    """What goes on the wire, which TestClient can't show: a refusal is an HTTP
+    response with no upgrade, and a caller can hang up mid-handshake."""
+
+    @staticmethod
+    def _signed(port: int, target: str, token: str = TOKEN_A) -> dict[str, str]:
+        return {"X-Twilio-Signature": ws_signature(token, f"ws://127.0.0.1:{port}{target}", {})}
+
+    @pytest.mark.asyncio
+    async def test_refuses_a_forged_upgrade_with_403_and_no_upgrade(self) -> None:
+        server = make_server(Tenants(make_tac(SID_A)))
+        target = f"/ws?accountSid={SID_A}"
+        async with running(server.app) as port:
+            status, body = await handshake(port, target, self._signed(port, target, TOKEN_B))
+        assert status == 403
+        assert json.loads(body) == {"error": "Invalid webhook signature"}
+
+    @pytest.mark.asyncio
+    async def test_refuses_with_503_when_get_tac_raises(self) -> None:
+        tenants = Tenants(make_tac(SID_A))
+        tenants.errors[SID_A] = RuntimeError("down")
+        server = make_server(tenants)
+        target = f"/ws?accountSid={SID_A}"
+        async with running(server.app) as port:
+            status, body = await handshake(port, target, self._signed(port, target))
+        assert status == 503
+        assert json.loads(body) == {"error": "Service unavailable"}
+
+    @pytest.mark.asyncio
+    async def test_accepts_a_full_url_signature_over_the_url_exactly_as_sent(self) -> None:
+        server = make_server(Tenants(make_tac(SID_A)))
+        target = f"/w%73?accountSid={SID_A}&x=a'b"
+        async with running(server.app) as port:
+            host = f"LocalHost:{port}"
+            signature = ws_signature(TOKEN_A, f"ws://{host}{target}", {})
+            headers = {"Host": host, "X-Twilio-Signature": signature}
+            with patch.object(VoiceChannel, "handle_websocket", AsyncMock()):
+                status, _ = await handshake(port, target, headers)
+        assert status == 101
+
+    @pytest.mark.asyncio
+    async def test_does_not_accept_until_the_tenant_lookup_settles(self) -> None:
+        tac = make_tac(SID_A)
+        release = asyncio.Event()
+
+        async def get_tac(sid: str, verify: SignatureCheck) -> TAC:
+            await release.wait()
+            return tac
+
+        server = TACFastAPIServer(get_tac=get_tac, config=TACServerConfig())
+        target = f"/ws?accountSid={SID_A}"
+        async with running(server.app) as port:
+            with patch.object(VoiceChannel, "handle_websocket", AsyncMock()):
+                pending = asyncio.create_task(handshake(port, target, self._signed(port, target)))
+                await asyncio.sleep(0.2)
+                assert not pending.done()
+                release.set()
+                status, _ = await pending
+        assert status == 101
+
+    @pytest.mark.asyncio
+    async def test_releases_the_tenant_when_the_caller_hangs_up_before_the_tac_is_ready(
+        self,
+    ) -> None:
+        tac = make_tac(SID_A)
+        entered, release = asyncio.Event(), asyncio.Event()
+
+        async def get_tac(sid: str, verify: SignatureCheck) -> TAC:
+            entered.set()
+            await release.wait()
+            return tac
+
+        server = TACFastAPIServer(get_tac=get_tac, config=TACServerConfig())
+        target = f"/ws?accountSid={SID_A}"
+        handler = AsyncMock()
+        async with running(server.app) as port:
+            with patch.object(VoiceChannel, "handle_websocket", handler):
+                _, writer = await asyncio.open_connection("127.0.0.1", port)
+                writer.write(upgrade_request(port, target, self._signed(port, target)))
+                await writer.drain()
+                await entered.wait()
+                writer.close()
+                await asyncio.sleep(0.1)
+                release.set()
+                await asyncio.sleep(0.2)
         assert tac.is_idle()
 
 
@@ -1321,10 +1482,10 @@ class TestWithInstanceCache:
             )
             assert not backing_off.exc_info and not backing_off.exc_text
 
-            with pytest.raises(WebSocketDisconnect) as closed:
+            with pytest.raises(WebSocketDenialResponse) as refused:
                 with client.websocket_connect(f"/ws?accountSid={SID_A}", headers=ws_headers):
                     pass
-            assert closed.value.code == 1011
+            assert refused.value.status_code == 503
             assert len(messages(records, "TAC build backing off")) == 2
             assert len(messages(records, "TAC lookup failed")) == 1
 
@@ -1332,12 +1493,12 @@ class TestWithInstanceCache:
         cache, built = self._voice_cache()
         server = TACFastAPIServer(get_tac=cache.get_tac, config=TACServerConfig())
         signature = ws_signature(TOKEN_B, "ws://testserver/ws", {"accountSid": SID_A})
-        with pytest.raises(WebSocketDisconnect) as closed:
+        with pytest.raises(WebSocketDenialResponse) as refused:
             with TestClient(server.app).websocket_connect(
                 f"/ws?accountSid={SID_A}", headers={"x-twilio-signature": signature}
             ):
                 pass
-        assert closed.value.code == 1008
+        assert refused.value.status_code == 403
         assert built == [] and cache.size == 0
 
 
