@@ -397,7 +397,7 @@ class MessagingChannel(BaseChannel):
             # report a failed send as delivered.
             track_event(
                 "Response Sent",
-                self.tac.config.account_sid,
+                self.tac.config,
                 channel=self._telemetry_channel,
                 conversation_id=conv_id,
                 response_type="full",
@@ -580,7 +580,7 @@ class MessagingChannel(BaseChannel):
         # response ahead of the message that prompted it.
         track_event(
             "Message Received",
-            self.tac.config.account_sid,
+            self.tac.config,
             channel=self._telemetry_channel,
             conversation_id=conv_id,
         )

@@ -265,7 +265,7 @@ class OpenAIRealtimeProvider(MediaStreamsOpenAIProvider[_CallState]):
 
         track_event(
             "Conversation Initialized",
-            self.tac_config.account_sid,
+            self.tac_config,
             channel="voice",
             conversation_id=conv_id,
             provider=self.provider_id,
@@ -449,7 +449,7 @@ class OpenAIRealtimeProvider(MediaStreamsOpenAIProvider[_CallState]):
         # same quantity ConversationRelay reports as duration_until_interrupt.
         track_event(
             "Voice Interrupt",
-            self.tac_config.account_sid,
+            self.tac_config,
             channel="voice",
             conversation_id=conv_id,
             duration_until_interrupt_ms=int(barge_in.current_item_audio_ms),
@@ -531,7 +531,7 @@ class OpenAIRealtimeProvider(MediaStreamsOpenAIProvider[_CallState]):
         # the Conversation Ended it triggers.
         track_event(
             "Websocket Disconnected",
-            self.tac_config.account_sid,
+            self.tac_config,
             channel="voice",
             conversation_id=conv_id,
             provider=self.provider_id,
