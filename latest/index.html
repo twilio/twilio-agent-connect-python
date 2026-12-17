@@ -10,7 +10,7 @@
       
       
       
-        <link rel="canonical" href="https://twilio.github.io/twilio-agent-connect-python/2.7.0/">
+        <link rel="canonical" href="https://twilio.github.io/twilio-agent-connect-python/2.8.0/">
       
       
       
@@ -362,6 +362,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#multi-tenant" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Multi-Tenant
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -400,6 +411,17 @@
     <span class="md-ellipsis">
       
         Telemetry
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#logging" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Logging
       
     </span>
   </a>
@@ -559,6 +581,34 @@
     
   
     Channels
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="api/server/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Server
   
 
     
@@ -816,6 +866,17 @@
   
 </li>
         
+          <li class="md-nav__item">
+  <a href="#multi-tenant" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Multi-Tenant
+      
+    </span>
+  </a>
+  
+</li>
+        
       </ul>
     </nav>
   
@@ -854,6 +915,17 @@
     <span class="md-ellipsis">
       
         Telemetry
+      
+    </span>
+  </a>
+  
+</li>
+      
+        <li class="md-nav__item">
+  <a href="#logging" class="md-nav__link">
+    <span class="md-ellipsis">
+      
+        Logging
       
     </span>
   </a>
@@ -944,7 +1016,7 @@
   </h2>
 
   <div align="center">
-    <a href="https://github.com/twilio/twilio-agent-connect-python"><img alt="Python SDK" src="https://img.shields.io/badge/Python-3.10+-3776AB.svg"/></a>
+    <a href="https://github.com/twilio/twilio-agent-connect-python"><img alt="Python SDK" src="https://img.shields.io/badge/Python-3.11+-3776AB.svg"/></a>
     <a href="https://pypi.org/project/twilio-agent-connect/"><img alt="PyPI" src="https://img.shields.io/pypi/v/twilio-agent-connect.svg"/></a>
     <a href="https://github.com/twilio/twilio-agent-connect-python/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/twilio/twilio-agent-connect-python/actions/workflows/ci.yml/badge.svg"/></a>
     <a href="https://github.com/twilio/twilio-agent-connect-python/blob/main/LICENSE"><img alt="License" src="https://img.shields.io/badge/license-MIT-green.svg"/></a>
@@ -990,7 +1062,7 @@
 <div class="highlight"><pre><span></span><code>pip<span class="w"> </span>install<span class="w"> </span><span class="s2">&quot;twilio-agent-connect[server,gpt-live]&quot;</span><span class="w">         </span><span class="c1"># OpenAI GPT-Live</span>
 pip<span class="w"> </span>install<span class="w"> </span><span class="s2">&quot;twilio-agent-connect[server,openai-realtime]&quot;</span><span class="w">  </span><span class="c1"># OpenAI Realtime</span>
 </code></pre></div>
-<p>TAC requires <strong>Python 3.10 or newer</strong>.</p>
+<p>TAC requires <strong>Python 3.11 or newer</strong>.</p>
 <h2 id="quick-examples">Quick Examples<a class="headerlink" href="#quick-examples" title="Permanent link">&para;</a></h2>
 <p><strong>Option 1: Use the Setup Wizard</strong></p>
 <p>Use the <a href="https://github.com/twilio/twilio-agent-connect-python/tree/main/getting_started/twilio_setup/">Twilio Setup Wizard</a> to automatically create a Memory Store and Conversation Configuration and generate your <code>.env</code> file:</p>
@@ -1066,6 +1138,29 @@ make<span class="w"> </span>setup<span class="w">  </span><span class="c1"># Ope
 - Routes responses to the appropriate channel
 - Injects conversation memory and user profile into OpenAI calls</p>
 <p>For configuration details and environment variables, see the <a href="https://github.com/twilio/twilio-agent-connect-python/blob/main/getting_started/README.md">getting started guide</a>.</p>
+<h3 id="multi-tenant">Multi-Tenant<a class="headerlink" href="#multi-tenant" title="Permanent link">&para;</a></h3>
+<p>To serve several Twilio accounts from one server, give <code>TACFastAPIServer</code> a <code>get_tac</code> function instead of a TAC. <code>create_tac_instance_cache</code> builds one that creates each tenant's TAC on first use and evicts idle ones:</p>
+<div class="highlight"><pre><span></span><code><span class="kn">from</span><span class="w"> </span><span class="nn">tac</span><span class="w"> </span><span class="kn">import</span> <span class="n">TAC</span><span class="p">,</span> <span class="n">TACConfigurationResult</span><span class="p">,</span> <span class="n">create_tac_instance_cache</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tac.channels.sms</span><span class="w"> </span><span class="kn">import</span> <span class="n">SMSChannel</span>
+<span class="kn">from</span><span class="w"> </span><span class="nn">tac.server</span><span class="w"> </span><span class="kn">import</span> <span class="n">TACFastAPIServer</span>
+
+<span class="k">async</span> <span class="k">def</span><span class="w"> </span><span class="nf">lookup</span><span class="p">(</span><span class="n">account_sid</span><span class="p">:</span> <span class="nb">str</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="n">TACConfigurationResult</span> <span class="o">|</span> <span class="kc">None</span><span class="p">:</span>
+    <span class="n">tenant</span> <span class="o">=</span> <span class="k">await</span> <span class="n">db</span><span class="o">.</span><span class="n">tenants</span><span class="o">.</span><span class="n">get</span><span class="p">(</span><span class="n">account_sid</span><span class="p">)</span>  <span class="c1"># your tenant store</span>
+    <span class="k">if</span> <span class="n">tenant</span> <span class="ow">is</span> <span class="kc">None</span><span class="p">:</span>
+        <span class="k">return</span> <span class="kc">None</span>  <span class="c1"># not a tenant: the server answers 403</span>
+    <span class="k">return</span> <span class="n">TACConfigurationResult</span><span class="p">(</span><span class="n">config</span><span class="o">=</span><span class="n">tenant</span><span class="o">.</span><span class="n">tac_config</span><span class="p">,</span> <span class="n">context</span><span class="o">=</span><span class="n">tenant</span><span class="p">)</span>
+
+<span class="k">def</span><span class="w"> </span><span class="nf">configure</span><span class="p">(</span><span class="n">tac</span><span class="p">:</span> <span class="n">TAC</span><span class="p">,</span> <span class="n">account_sid</span><span class="p">:</span> <span class="nb">str</span><span class="p">,</span> <span class="n">tenant</span><span class="p">)</span> <span class="o">-&gt;</span> <span class="kc">None</span><span class="p">:</span>
+    <span class="n">tac</span><span class="o">.</span><span class="n">register_channel</span><span class="p">(</span><span class="n">SMSChannel</span><span class="p">(</span><span class="n">tac</span><span class="p">))</span>
+    <span class="n">tac</span><span class="o">.</span><span class="n">on_message_ready</span><span class="p">(</span><span class="n">make_agent</span><span class="p">(</span><span class="n">tenant</span><span class="p">))</span>
+
+<span class="n">tenants</span> <span class="o">=</span> <span class="n">create_tac_instance_cache</span><span class="p">(</span>
+    <span class="n">get_tac_configuration_for_account_sid</span><span class="o">=</span><span class="n">lookup</span><span class="p">,</span>
+    <span class="n">configure_tac_instance</span><span class="o">=</span><span class="n">configure</span><span class="p">,</span>
+<span class="p">)</span>
+<span class="n">TACFastAPIServer</span><span class="p">(</span><span class="n">get_tac</span><span class="o">=</span><span class="n">tenants</span><span class="o">.</span><span class="n">get_tac</span><span class="p">)</span><span class="o">.</span><span class="n">start</span><span class="p">()</span>
+</code></pre></div>
+<p>Point every tenant's webhooks at the same server. Each request is matched to its tenant by Account SID and validated with that tenant's auth token. Rate-limit unknown or abusive traffic in a gateway in front of the server.</p>
 <h2 id="how-it-works">How It Works<a class="headerlink" href="#how-it-works" title="Permanent link">&para;</a></h2>
 <p>TAC simplifies building AI agents by handling the integration between Twilio's communication channels and your LLM:</p>
 <h3 id="message-flow">Message Flow<a class="headerlink" href="#message-flow" title="Permanent link">&para;</a></h3>
@@ -1082,6 +1177,14 @@ make<span class="w"> </span>setup<span class="w">  </span><span class="c1"># Ope
 <p>Message content, transcripts, phone numbers, and other end-user identifiers are never collected.</p>
 <p>Telemetry is on by default. To disable it, set the following environment variable:</p>
 <div class="highlight"><pre><span></span><code><span class="nv">TAC_ANALYTICS_DISABLED</span><span class="o">=</span><span class="nb">true</span>
+</code></pre></div>
+<h2 id="logging">Logging<a class="headerlink" href="#logging" title="Permanent link">&para;</a></h2>
+<p>TAC logs to the standard library's <code>tac</code> logger and masks phone numbers and email addresses. Set the level with <code>TWILIO_LOG_LEVEL</code>. To send TAC's logs elsewhere, configure that logger before creating a <code>TAC</code>, a <code>create_tac_instance_cache()</code> cache or a server:</p>
+<div class="highlight"><pre><span></span><code><span class="kn">import</span><span class="w"> </span><span class="nn">logging</span>
+
+<span class="n">tac_logger</span> <span class="o">=</span> <span class="n">logging</span><span class="o">.</span><span class="n">getLogger</span><span class="p">(</span><span class="s2">&quot;tac&quot;</span><span class="p">)</span>
+<span class="n">tac_logger</span><span class="o">.</span><span class="n">addHandler</span><span class="p">(</span><span class="n">my_handler</span><span class="p">)</span>
+<span class="n">tac_logger</span><span class="o">.</span><span class="n">setLevel</span><span class="p">(</span><span class="n">logging</span><span class="o">.</span><span class="n">INFO</span><span class="p">)</span>
 </code></pre></div>
 <h2 id="learn-more">Learn More<a class="headerlink" href="#learn-more" title="Permanent link">&para;</a></h2>
 <p><strong>Examples &amp; Guides:</strong>

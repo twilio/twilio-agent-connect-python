@@ -10,13 +10,13 @@
       
       
       
-        <link rel="canonical" href="https://twilio.github.io/twilio-agent-connect-python/2.7.0/api/channels/">
+        <link rel="canonical" href="https://twilio.github.io/twilio-agent-connect-python/2.8.0/api/channels/">
       
       
         <link rel="prev" href="../core/">
       
       
-        <link rel="next" href="../media_streams/">
+        <link rel="next" href="../server/">
       
       
         
@@ -1097,6 +1097,34 @@
   
 </nav>
       
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../server/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Server
+  
+
+    
+  </span>
+  
+  
+
+      </a>
     </li>
   
 
@@ -4130,6 +4158,10 @@ a non-TwiML provider ignores <code>host_twiml_options</code>).</p>
 <p><code>host_twiml_options</code> is typed against the <code>VoiceTwiMLOptions</code> base —
 the active provider defines the concrete shape it expects (e.g.
 <code>VoiceTwiMLOptionsConversationRelay</code>) and validates it at runtime.</p>
+<p>A call whose dialed phone number (<code>To</code>) is not in <code>config.phone_numbers</code>
+is answered with <code>&lt;Reject/&gt;</code> and reported through <code>TAC.on_error</code> with
+<code>dropped_inbound</code>, as messaging does for an unconfigured recipient.
+SIP (<code>sip:</code>) and Twilio Client (<code>client:</code>) calls are not checked.</p>
 
 
     </div>

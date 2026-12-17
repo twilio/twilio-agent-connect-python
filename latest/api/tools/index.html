@@ -10,7 +10,7 @@
       
       
       
-        <link rel="canonical" href="https://twilio.github.io/twilio-agent-connect-python/2.7.0/api/tools/">
+        <link rel="canonical" href="https://twilio.github.io/twilio-agent-connect-python/2.8.0/api/tools/">
       
       
         <link rel="prev" href="../context/">
@@ -381,6 +381,34 @@
     
   
     Channels
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../server/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Server
   
 
     
@@ -1192,6 +1220,9 @@
         <p>Marker class for tool arguments that are injected at runtime.</p>
 <p>Tool arguments annotated with this class are not included in the tool
 schema sent to language models and are instead injected during execution.</p>
+<p>The value set through <code>TACTool.configure_injection()</code> always wins. A value a
+caller or model passes for an injected parameter at call time is dropped with
+a warning, whether or not the parameter was configured.</p>
 <p>Inspired by LangChain's InjectedToolArg pattern.</p>
 
 

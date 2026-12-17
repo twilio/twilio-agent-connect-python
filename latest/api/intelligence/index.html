@@ -10,7 +10,7 @@
       
       
       
-        <link rel="canonical" href="https://twilio.github.io/twilio-agent-connect-python/2.7.0/api/intelligence/">
+        <link rel="canonical" href="https://twilio.github.io/twilio-agent-connect-python/2.8.0/api/intelligence/">
       
       
         <link rel="prev" href="../adapters/">
@@ -381,6 +381,34 @@
     
   
     Channels
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../server/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Server
   
 
     
@@ -1365,8 +1393,8 @@ ID and operator SIDs</p>
 1. Parses the payload into an OperatorResultEvent (Pydantic validates required fields)
 2. Applies filtering logic based on intelligence configuration ID and operator SIDs
 3. Iterates over operator_results array
-4. For each operator result: filters by operator SID, then generates
-   content and extracts profile IDs
+4. For each operator result: filters by operator SID, then extracts
+   summaries (by output format) and profile IDs
 5. Creates conversation summaries in Conversation Memory</p>
 
 

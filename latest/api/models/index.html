@@ -10,7 +10,7 @@
       
       
       
-        <link rel="canonical" href="https://twilio.github.io/twilio-agent-connect-python/2.7.0/api/models/">
+        <link rel="canonical" href="https://twilio.github.io/twilio-agent-connect-python/2.8.0/api/models/">
       
       
         <link rel="prev" href="../intelligence/">
@@ -379,6 +379,34 @@
     
   
     Channels
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+              
+            
+              
+                
+  
+  
+  
+  
+    <li class="md-nav__item">
+      <a href="../server/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Server
   
 
     
@@ -9984,7 +10012,7 @@ which of the participant's addresses to use.</p>
   
       pydantic-field
    (tac.models.conversation.ParticipantAddress.channel)" href="#tac.models.ParticipantAddress.channel">channel</a></code>
-                (<code><span title="typing.Literal">Literal</span>[&#39;VOICE&#39;, &#39;SMS&#39;, &#39;RCS&#39;, &#39;EMAIL&#39;, &#39;WHATSAPP&#39;, &#39;CHAT&#39;, &#39;API&#39;, &#39;SYSTEM&#39;]</code>)
+                (<code><span title="typing.Literal">Literal</span>[&#39;VOICE&#39;, &#39;SMS&#39;, &#39;RCS&#39;, &#39;EMAIL&#39;, &#39;WHATSAPP&#39;, &#39;CHAT&#39;, &#39;VIDEO&#39;, &#39;API&#39;, &#39;SYSTEM&#39;]</code>)
             </li>
             <li>
               <code><a class="autorefs autorefs-internal" title="address
@@ -10037,6 +10065,7 @@ which of the participant's addresses to use.</p>
     <span class="s2">&quot;EMAIL&quot;</span><span class="p">,</span>
     <span class="s2">&quot;WHATSAPP&quot;</span><span class="p">,</span>
     <span class="s2">&quot;CHAT&quot;</span><span class="p">,</span>
+    <span class="s2">&quot;VIDEO&quot;</span><span class="p">,</span>
     <span class="s2">&quot;API&quot;</span><span class="p">,</span>
     <span class="s2">&quot;SYSTEM&quot;</span><span class="p">,</span>
 <span class="p">]</span>
@@ -10376,7 +10405,7 @@ which of the participant's addresses to use.</p>
   
       pydantic-field
    (tac.models.conversation.ParticipantResponse.name)" href="#tac.models.ParticipantResponse.name">name</a></code>
-                (<code><span title="str">str</span></code>)
+                (<code><span title="str">str</span> | None</code>)
             </li>
             <li>
               <code><a class="autorefs autorefs-internal" title="type
@@ -10526,7 +10555,7 @@ which of the participant's addresses to use.</p>
   </span>
 
 <a href="#tac.models.ParticipantResponse.name" class="headerlink" title="Permanent link">&para;</a></h4>
-<div class="doc-signature highlight"><pre><span></span><code><span class="n">name</span><span class="p">:</span> <span class="n"><span title="str">str</span></span>
+<div class="doc-signature highlight"><pre><span></span><code><span class="n">name</span><span class="p">:</span> <span class="n"><span title="str">str</span></span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
 </code></pre></div>
 
     <div class="doc doc-contents ">
@@ -12978,7 +13007,7 @@ It contains metadata about the conversation and an array of operator results.</p
   
       pydantic-field
    (tac.models.memory.MemoryCommunication.created_at)" href="#tac.models.MemoryCommunication.created_at">created_at</a></code>
-                (<code><span title="str">str</span></code>)
+                (<code><span title="str">str</span> | None</code>)
             </li>
             <li>
               <code><a class="autorefs autorefs-internal" title="updated_at
@@ -13150,7 +13179,7 @@ It contains metadata about the conversation and an array of operator results.</p
   </span>
 
 <a href="#tac.models.MemoryCommunication.created_at" class="headerlink" title="Permanent link">&para;</a></h4>
-<div class="doc-signature highlight"><pre><span></span><code><span class="n">created_at</span><span class="p">:</span> <span class="n"><span title="str">str</span></span>
+<div class="doc-signature highlight"><pre><span></span><code><span class="n">created_at</span><span class="p">:</span> <span class="n"><span title="str">str</span></span> <span class="o">|</span> <span class="kc">None</span> <span class="o">=</span> <span class="kc">None</span>
 </code></pre></div>
 
     <div class="doc doc-contents ">
