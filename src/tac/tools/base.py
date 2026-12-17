@@ -15,13 +15,12 @@ from typing import (
     Annotated,
     Any,
     Union,
-    cast,
     get_args,
     get_origin,
     get_type_hints,
 )
 
-from pydantic import ConfigDict, TypeAdapter
+from pydantic import TypeAdapter
 from pydantic_core import to_jsonable_python
 
 from tac.core.logging import get_logger
@@ -78,7 +77,7 @@ class TACTool:
     params_json_schema: dict[str, object]
     _raw_implementation: Callable[..., object] = field(repr=False)
     _injected_args: dict[str, object] = field(default_factory=dict, init=False, repr=False)
-    _injected_param_types: dict[str, object] = field(default_factory=dict, init=False, repr=False)
+    _injected_param_types: dict[str, Any] = field(default_factory=dict, init=False, repr=False)
     _cached_callable: Callable[..., Awaitable[object]] | None = field(
         default=None, init=False, repr=False
     )
@@ -209,10 +208,11 @@ class TACTool:
                 except (ImportError, TypeError):
                     is_pydantic_model = False
 
+                adapter: TypeAdapter[object]
                 if is_pydantic_model:
-                    adapter = _type_adapter(expected_type)
+                    adapter = TypeAdapter(expected_type)
                 else:
-                    adapter = _type_adapter(expected_type, config={"arbitrary_types_allowed": True})
+                    adapter = TypeAdapter(expected_type, config={"arbitrary_types_allowed": True})
 
                 adapter.validate_python(value)
             except Exception as pydantic_error:
@@ -377,12 +377,6 @@ def encode_tool_result(result: object) -> str:
     return json.dumps(to_jsonable_python(result, by_alias=True, exclude_none=True))
 
 
-def _type_adapter(annotation: object, config: ConfigDict | None = None) -> TypeAdapter[object]:
-    # Annotations come from get_type_hints at runtime, so the checker only sees `object`,
-    # which pydantic's TypeForm-typed constructor rejects.
-    return TypeAdapter(cast(Any, annotation), config=config)
-
-
 def _injected_base_type(param_type: object) -> object | None:
     """
     Return the type to validate an injected value against, or None if not injected.
@@ -427,7 +421,7 @@ def _is_injected_arg_type(param_type: object) -> bool:
 
 def _extract_injected_param_types(
     func: Callable[..., object],
-) -> dict[str, object]:
+) -> dict[str, Any]:
     """
     Extract types of parameters marked with InjectedToolArg from function signature.
 
@@ -498,7 +492,7 @@ def _extract_schema_from_function(func: Callable[..., object]) -> dict[str, obje
     }
 
 
-def _type_to_json_schema(param_type: object) -> dict[str, object]:
+def _type_to_json_schema(param_type: Any) -> dict[str, object]:
     """
     Convert Python type to JSON schema using Pydantic TypeAdapter.
 
@@ -521,7 +515,7 @@ def _type_to_json_schema(param_type: object) -> dict[str, object]:
             param_type = non_none_type
 
     try:
-        adapter = _type_adapter(param_type)
+        adapter: TypeAdapter[object] = TypeAdapter(param_type)
         schema = adapter.json_schema(mode="validation")
 
         # Remove Pydantic-specific metadata fields that aren't needed for LLM tools
