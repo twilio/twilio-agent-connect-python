@@ -57,9 +57,9 @@ def get_test_config() -> TACConfig:
         api_key="SKtest123",
         api_secret="test_secret",
         phone_number="+15551234567",
-        conversation_configuration_id="conv_configuration_test123",
-        rcs_sender_id="rcs_test_sender",
-        whatsapp_number="+15559876543",
+        conversation_configuration_id="conv_configuration_test1230000000000000000000",
+        rcs_sender_id="rcs:rcs_test_sender",
+        whatsapp_number="whatsapp:+15559876543",
     )
 
 
@@ -306,7 +306,7 @@ def assert_contract(client: MagicMock) -> None:
         assert properties["account_sid"] == call["anonymous_id"]
 
 
-CONFIGURATION_ID = "conv_configuration_test123"
+CONFIGURATION_ID = "conv_configuration_test1230000000000000000000"
 
 
 def participant_added(

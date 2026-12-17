@@ -42,7 +42,7 @@ def get_test_config() -> dict:
         "auth_token": "test_token_123",
         "api_key": "SK123",
         "api_secret": "test_api_token",
-        "conversation_configuration_id": "conv_configuration_test123",
+        "conversation_configuration_id": "conv_configuration_test1230000000000000000000",
         "phone_number": "+15551234567",
         "voice_public_domain": "example.com",
     }
@@ -577,7 +577,7 @@ class TestVoiceChannel:
             "data": {
                 "id": "CONV123",
                 "status": "CLOSED",
-                "configurationId": "conv_configuration_test123",
+                "configurationId": "conv_configuration_test1230000000000000000000",
             },
         }
         await channel.process_webhook(webhook_data)
@@ -609,7 +609,7 @@ class TestVoiceChannel:
             "data": {
                 "id": "CONV123",
                 "status": "INACTIVE",
-                "configurationId": "conv_configuration_test123",
+                "configurationId": "conv_configuration_test1230000000000000000000",
             },
         }
         await channel.process_webhook(webhook_data)
@@ -633,7 +633,7 @@ class TestVoiceChannel:
             "data": {
                 "id": "CONV_UNKNOWN",
                 "status": "CLOSED",
-                "configurationId": "conv_configuration_test123",
+                "configurationId": "conv_configuration_test1230000000000000000000",
             },
         }
         await channel.process_webhook(webhook_data)
@@ -811,7 +811,7 @@ class TestVoiceChannel:
         assert "<ConversationRelay" in twiml
         assert 'url="wss://example.com/ws"' in twiml
         assert 'welcomeGreeting="Welcome!"' in twiml
-        assert 'conversationConfiguration="conv_configuration_test123"' in twiml
+        assert 'conversationConfiguration="conv_configuration_test1230000000000000000000"' in twiml
         assert "</Connect>" in twiml
         assert "</Response>" in twiml
 
@@ -1097,7 +1097,7 @@ class TestVoiceChannel:
         twiml = await channel.handle_incoming_call()
 
         assert 'welcomeGreeting="Hello! How can I assist you today?"' in twiml
-        assert 'conversationConfiguration="conv_configuration_test123"' in twiml
+        assert 'conversationConfiguration="conv_configuration_test1230000000000000000000"' in twiml
 
     @pytest.mark.asyncio
     async def test_handle_incoming_call_websocket_url_via_customizer(self) -> None:
@@ -1140,7 +1140,7 @@ class TestVoiceChannel:
         assert 'url="wss://example.com/ws"' not in twiml
         # The override only changes the URL; other layered fields still apply.
         assert 'welcomeGreeting="Welcome!"' in twiml
-        assert 'conversationConfiguration="conv_configuration_test123"' in twiml
+        assert 'conversationConfiguration="conv_configuration_test1230000000000000000000"' in twiml
 
     @pytest.mark.asyncio
     async def test_handle_incoming_call_websocket_url_via_default_options(self) -> None:
@@ -1555,7 +1555,7 @@ class TestVoiceChannel:
             "data": {
                 "id": "CALL_ASYNC1",
                 "status": "CLOSED",
-                "configurationId": "conv_configuration_test123",
+                "configurationId": "conv_configuration_test1230000000000000000000",
             },
         }
         await channel.process_webhook(webhook_data)
@@ -1857,11 +1857,11 @@ class TestVoiceChannel:
         twiml = generate_twiml(
             "wss://example.com/voice",
             VoiceTwiMLOptionsConversationRelay(
-                conversation_configuration="conv_configuration_test_service_123",
+                conversation_configuration="conv_configuration_testservice123000000000000",
             ),
         )
 
-        assert 'conversationConfiguration="conv_configuration_test_service_123"' in twiml
+        assert 'conversationConfiguration="conv_configuration_testservice123000000000000"' in twiml
         assert 'url="wss://example.com/voice"' in twiml
 
     def test_generate_twiml_without_conversation_configuration(self) -> None:
@@ -2108,7 +2108,7 @@ class TestHandleIncomingCallMerge:
         channel = VoiceChannel(tac)
         twiml = await channel.handle_incoming_call()
         assert 'welcomeGreeting="Hello! How can I assist you today?"' in twiml
-        assert 'conversationConfiguration="conv_configuration_test123"' in twiml
+        assert 'conversationConfiguration="conv_configuration_test1230000000000000000000"' in twiml
 
     @pytest.mark.asyncio
     async def test_static_options_override_conversation_configuration(self) -> None:
@@ -2119,13 +2119,13 @@ class TestHandleIncomingCallMerge:
             tac,
             config=ConversationRelayProviderConfig(
                 default_twiml_options=VoiceTwiMLOptionsConversationRelay(
-                    conversation_configuration="conv_configuration_custom"
+                    conversation_configuration="conv_configuration_custom00000000000000000000"
                 ),
             ),
         )
         twiml = await channel.handle_incoming_call()
-        assert 'conversationConfiguration="conv_configuration_custom"' in twiml
-        assert "conv_configuration_test123" not in twiml
+        assert 'conversationConfiguration="conv_configuration_custom00000000000000000000"' in twiml
+        assert "conv_configuration_test1230000000000000000000" not in twiml
 
     @pytest.mark.asyncio
     async def test_studio_handoff_used_when_flow_sid_set(self) -> None:
@@ -2272,7 +2272,7 @@ class TestHandleIncomingCallMerge:
         assert f'url="{affinity_url}"' in twiml
         assert 'url="wss://example.com/ws"' not in twiml  # not the derived URL
         # conversation_configuration still populated from TACConfig (not clobbered).
-        assert 'conversationConfiguration="conv_configuration_test123"' in twiml
+        assert 'conversationConfiguration="conv_configuration_test1230000000000000000000"' in twiml
 
     @pytest.mark.asyncio
     async def test_app_customizer_beats_host_twiml_options(self) -> None:
@@ -2533,7 +2533,7 @@ class TestConversationInitializationFlow:
         mock_conversation = ConversationResponse(
             id="CH_relay_123",
             accountId="ACtest123",
-            configuration_id="conv_configuration_test123",
+            configuration_id="conv_configuration_test1230000000000000000000",
             status="ACTIVE",
         )
         co_client = tac.conversation_orchestrator_client
@@ -2694,13 +2694,13 @@ class TestConversationInitializationFlow:
             ConversationResponse(
                 id="CH_relay_1",
                 accountId="ACtest123",
-                configuration_id="conv_configuration_test123",
+                configuration_id="conv_configuration_test1230000000000000000000",
                 status="ACTIVE",
             ),
             ConversationResponse(
                 id="CH_relay_2",
                 accountId="ACtest123",
-                configuration_id="conv_configuration_test123",
+                configuration_id="conv_configuration_test1230000000000000000000",
                 status="ACTIVE",
             ),
         ]
@@ -2748,7 +2748,7 @@ class TestConversationInitializationFlow:
         mock_conversation = ConversationResponse(
             id="CH_setup_test",
             accountId="ACtest123",
-            configuration_id="conv_configuration_test123",
+            configuration_id="conv_configuration_test1230000000000000000000",
             status="ACTIVE",
         )
         co_client = tac.conversation_orchestrator_client
@@ -2959,7 +2959,7 @@ class TestConversationInitializationFlow:
         mock_conversation = ConversationResponse(
             id="CH_reuse_test",
             accountId="ACtest123",
-            configuration_id="conv_configuration_test123",
+            configuration_id="conv_configuration_test1230000000000000000000",
             status="ACTIVE",
         )
         co_client = tac.conversation_orchestrator_client

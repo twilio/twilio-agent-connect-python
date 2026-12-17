@@ -38,7 +38,7 @@ def mock_conversation_configuration(request):
         return
 
     mock_config = ConversationConfiguration(
-        id="conv_configuration_test123",
+        id="conv_configuration_test1230000000000000000000",
         memory_store_id="MGtest123",
         display_name="Test Configuration",
         description="Test configuration for unit tests",

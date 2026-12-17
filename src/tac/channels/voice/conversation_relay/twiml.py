@@ -130,7 +130,7 @@ def generate_twiml(
         ...     "wss://example.com/voice",
         ...     VoiceTwiMLOptionsConversationRelay(
         ...         welcome_greeting="Hello!",
-        ...         conversation_configuration="conv_configuration_xxxx",
+        ...         conversation_configuration="conv_configuration_xxxxxxxxxxxxxxxxxxxxxxxxxx",
         ...     ),
         ... )
     """

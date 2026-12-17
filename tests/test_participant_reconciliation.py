@@ -60,7 +60,7 @@ def _tac() -> TAC:
         "auth_token": "t",
         "api_key": "SK",
         "api_secret": "s",
-        "conversation_configuration_id": "conv_configuration_test",
+        "conversation_configuration_id": "conv_configuration_test0000000000000000000000",
         "phone_number": "+15551234567",
     }
     return TAC(cfg)

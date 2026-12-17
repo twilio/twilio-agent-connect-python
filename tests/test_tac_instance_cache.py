@@ -316,7 +316,9 @@ class TestBuilding:
             )
 
         tenants = Tenants()
-        tenants.table[SID_A]["conversation_configuration_id"] = "conv_configuration_a"
+        tenants.table[SID_A]["conversation_configuration_id"] = (
+            "conv_configuration_a0000000000000000000000000"
+        )
         cache, _, _ = make_cache(tenants)
         with patch("tac.context.conversation.ConversationClient.get_configuration", record):
             await get(cache, SID_A)
