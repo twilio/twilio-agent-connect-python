@@ -13,13 +13,15 @@ from types import UnionType
 from typing import (
     TYPE_CHECKING,
     Annotated,
+    Any,
     Union,
+    cast,
     get_args,
     get_origin,
     get_type_hints,
 )
 
-from pydantic import TypeAdapter
+from pydantic import ConfigDict, TypeAdapter
 from pydantic_core import to_jsonable_python
 
 from tac.core.logging import get_logger
@@ -207,11 +209,10 @@ class TACTool:
                 except (ImportError, TypeError):
                     is_pydantic_model = False
 
-                adapter: TypeAdapter[object]
                 if is_pydantic_model:
-                    adapter = TypeAdapter(expected_type)
+                    adapter = _type_adapter(expected_type)
                 else:
-                    adapter = TypeAdapter(expected_type, config={"arbitrary_types_allowed": True})
+                    adapter = _type_adapter(expected_type, config={"arbitrary_types_allowed": True})
 
                 adapter.validate_python(value)
             except Exception as pydantic_error:
@@ -376,6 +377,12 @@ def encode_tool_result(result: object) -> str:
     return json.dumps(to_jsonable_python(result, by_alias=True, exclude_none=True))
 
 
+def _type_adapter(annotation: object, config: ConfigDict | None = None) -> TypeAdapter[object]:
+    # Annotations come from get_type_hints at runtime, so the checker only sees `object`,
+    # which pydantic's TypeForm-typed constructor rejects.
+    return TypeAdapter(cast(Any, annotation), config=config)
+
+
 def _injected_base_type(param_type: object) -> object | None:
     """
     Return the type to validate an injected value against, or None if not injected.
@@ -514,7 +521,7 @@ def _type_to_json_schema(param_type: object) -> dict[str, object]:
             param_type = non_none_type
 
     try:
-        adapter: TypeAdapter[object] = TypeAdapter(param_type)
+        adapter = _type_adapter(param_type)
         schema = adapter.json_schema(mode="validation")
 
         # Remove Pydantic-specific metadata fields that aren't needed for LLM tools
