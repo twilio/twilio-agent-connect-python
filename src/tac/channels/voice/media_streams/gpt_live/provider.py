@@ -271,7 +271,7 @@ class GPTLiveProvider(MediaStreamsOpenAIProvider[_CallState]):
 
         track_event(
             "Conversation Initialized",
-            self.tac_config.account_sid,
+            self.tac_config,
             channel="voice",
             conversation_id=conv_id,
             provider=self.provider_id,
@@ -511,7 +511,7 @@ class GPTLiveProvider(MediaStreamsOpenAIProvider[_CallState]):
         # the Conversation Ended it triggers.
         track_event(
             "Websocket Disconnected",
-            self.tac_config.account_sid,
+            self.tac_config,
             channel="voice",
             conversation_id=conv_id,
             provider=self.provider_id,

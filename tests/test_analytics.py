@@ -31,7 +31,7 @@ from tac.models.session import AuthorInfo, ConversationSession
 # Every property each event is allowed to carry. A key emitted outside its
 # event's set is silently dropped along with the whole event, so these sets are
 # the contract, not a convenience.
-_COMMON = {"account_sid", "channel", "sdk_version", "sdk_package"}
+_COMMON = {"account_sid", "channel", "multi_tenant_enabled", "sdk_version", "sdk_package"}
 _VOICE_ONLY = {"provider", "orchestrator_enabled"}
 EXPECTED_PROPERTIES: dict[str, set[str]] = {
     "Conversation Started": _COMMON | {"conversation_id", "has_profile_id"},
@@ -63,6 +63,12 @@ def get_test_config() -> TACConfig:
     )
 
 
+def config_for(account_sid: str, *, multi_tenant: bool = False) -> TACConfig:
+    config = get_test_config().model_copy(update={"account_sid": account_sid})
+    config._account_sid_in_callback_urls = multi_tenant
+    return config
+
+
 @pytest.fixture
 def mock_client() -> Iterator[MagicMock]:
     """Enable analytics with a mocked Segment client."""
@@ -91,7 +97,7 @@ class TestTrackEvent:
     def test_event_shape(self, mock_client: MagicMock) -> None:
         track_event(
             "Websocket Connected",
-            "AC123",
+            config_for("AC123"),
             channel="voice",
             provider="conversation_relay",
             orchestrator_enabled=True,
@@ -105,23 +111,67 @@ class TestTrackEvent:
         assert isinstance(call["properties"]["sdk_version"], str)
 
     def test_omits_properties_not_supplied(self, mock_client: MagicMock) -> None:
-        track_event("Message Received", "AC123", channel="sms", conversation_id="conv-1")
+        track_event(
+            "Message Received", config_for("AC123"), channel="sms", conversation_id="conv-1"
+        )
 
         properties = only(mock_client, "Message Received")["properties"]
         assert set(properties) == {
             "account_sid",
             "channel",
             "conversation_id",
+            "multi_tenant_enabled",
             "sdk_version",
             "sdk_package",
         }
+
+    def test_sends_no_credentials_from_the_config(self, mock_client: MagicMock) -> None:
+        config = config_for("AC123", multi_tenant=True)
+
+        track_event("Message Received", config, channel="sms", conversation_id="conv-1")
+
+        sent = repr(only(mock_client, "Message Received"))
+        for secret in (config.auth_token, config.api_key, config.api_secret):
+            assert secret
+            assert secret not in sent
+
+    @pytest.mark.parametrize("multi_tenant", [False, True])
+    def test_multi_tenant_enabled_follows_the_config(
+        self, mock_client: MagicMock, multi_tenant: bool
+    ) -> None:
+        track_event(
+            "Message Received", config_for("AC123", multi_tenant=multi_tenant), channel="sms"
+        )
+
+        assert (
+            only(mock_client, "Message Received")["properties"]["multi_tenant_enabled"]
+            is multi_tenant
+        )
+
+    def test_caller_cannot_override_sdk_owned_properties(self, mock_client: MagicMock) -> None:
+        track_event(
+            "Message Received",
+            config_for("AC123"),
+            account_sid="ACother",
+            multi_tenant_enabled=True,
+            sdk_version="0.0.0",
+            sdk_package="other",
+        )
+
+        call = only(mock_client, "Message Received")
+        assert call["anonymous_id"] == "AC123"
+        properties = call["properties"]
+        assert properties["account_sid"] == "AC123"
+        assert properties["multi_tenant_enabled"] is False
+        assert properties["sdk_version"] != "0.0.0"
+        assert properties["sdk_package"] == "twilio-agent-connect-python"
 
     def test_none_valued_properties_are_dropped(self, mock_client: MagicMock) -> None:
         """Omitting a property is always accepted; a null against a typed
         property is a violation that discards the whole event."""
         track_event(
             "Voice Interrupt",
-            "AC123",
+            config_for("AC123"),
             channel="voice",
             conversation_id="conv-1",
             duration_until_interrupt_ms=None,
@@ -142,19 +192,21 @@ class TestTrackEvent:
         self, mock_client: MagicMock, event: str, key: str, value: Any
     ) -> None:
         """Dropping must key off None, not falsiness — these are real values."""
-        track_event(event, "AC123", channel="sms", **{key: value})
+        track_event(event, config_for("AC123"), channel="sms", **{key: value})
 
         assert only(mock_client, event)["properties"][key] == value
         assert_contract(mock_client)
 
     def test_account_sid_is_anonymous_id(self, mock_client: MagicMock) -> None:
-        track_event("Conversation Started", "AC456", channel="sms", conversation_id="c")
+        track_event("Conversation Started", config_for("AC456"), channel="sms", conversation_id="c")
 
         assert only(mock_client, "Conversation Started")["anonymous_id"] == "AC456"
 
     def test_sdk_identity_cannot_be_overridden(self, mock_client: MagicMock) -> None:
         """A caller-supplied value must not displace the SDK's own identity."""
-        track_event("Message Received", "AC123", sdk_package="spoofed", sdk_version="9.9.9")
+        track_event(
+            "Message Received", config_for("AC123"), sdk_package="spoofed", sdk_version="9.9.9"
+        )
 
         properties = only(mock_client, "Message Received")["properties"]
         assert properties["sdk_package"] == "twilio-agent-connect-python"
@@ -164,21 +216,21 @@ class TestTrackEvent:
         os.environ["TAC_ANALYTICS_DISABLED"] = "true"
         _reset_analytics()
 
-        track_event("Websocket Connected", "AC123", channel="voice")
+        track_event("Websocket Connected", config_for("AC123"), channel="voice")
 
         mock_client.track.assert_not_called()
 
     def test_never_raises_when_track_fails(self, mock_client: MagicMock) -> None:
         mock_client.track.side_effect = RuntimeError("network error")
 
-        track_event("Websocket Connected", "AC123", channel="voice")
+        track_event("Websocket Connected", config_for("AC123"), channel="voice")
 
     def test_never_raises_when_client_construction_fails(self) -> None:
         _reset_analytics()
         os.environ.pop("TAC_ANALYTICS_DISABLED", None)
         try:
             with patch.object(analytics, "Client", side_effect=RuntimeError("bad key")):
-                track_event("Websocket Connected", "AC123", channel="voice")
+                track_event("Websocket Connected", config_for("AC123"), channel="voice")
         finally:
             _reset_analytics()
             os.environ["TAC_ANALYTICS_DISABLED"] = "true"
@@ -192,7 +244,7 @@ class TestTrackEvent:
 
 class TestShutdown:
     def test_flushes_the_client(self, mock_client: MagicMock) -> None:
-        track_event("Websocket Connected", "AC123", channel="voice")
+        track_event("Websocket Connected", config_for("AC123"), channel="voice")
 
         shutdown_analytics()
 
@@ -206,13 +258,13 @@ class TestShutdown:
     def test_survives_a_blocking_client(self, mock_client: MagicMock) -> None:
         """A client that never returns must not hang the caller."""
         mock_client.shutdown.side_effect = lambda: __import__("time").sleep(30)
-        track_event("Websocket Connected", "AC123", channel="voice")
+        track_event("Websocket Connected", config_for("AC123"), channel="voice")
 
         with patch.object(analytics, "_FLUSH_TIMEOUT_SECONDS", 0.05):
             shutdown_analytics()
 
     def test_is_idempotent(self, mock_client: MagicMock) -> None:
-        track_event("Websocket Connected", "AC123", channel="voice")
+        track_event("Websocket Connected", config_for("AC123"), channel="voice")
 
         shutdown_analytics()
         shutdown_analytics()
@@ -226,7 +278,7 @@ class TestPropertyContract:
     def test_integer_durations(self, mock_client: MagicMock) -> None:
         track_event(
             "Conversation Ended",
-            "AC123",
+            config_for("AC123"),
             channel="sms",
             conversation_id="c",
             duration_ms=int(timedelta(seconds=1.5).total_seconds() * 1000),
@@ -866,6 +918,23 @@ class TestVoiceCallSites:
         properties = only(mock_client, "Conversation Initialized")["properties"]
         assert properties["orchestrator_enabled"] is False
         assert properties["provider"] == "conversation_relay"
+        assert_contract(mock_client)
+
+    @pytest.mark.parametrize("multi_tenant", [False, True])
+    def test_multi_tenant_enabled_follows_the_tac(
+        self, mock_client: MagicMock, multi_tenant: bool
+    ) -> None:
+        tac = TAC(get_test_config())
+        if multi_tenant:
+            tac._enable_account_sid_in_callback_urls()
+        channel = VoiceChannel(tac)
+
+        channel._provider._track_conversation_initialized("conv-1")
+
+        assert (
+            only(mock_client, "Conversation Initialized")["properties"]["multi_tenant_enabled"]
+            is multi_tenant
+        )
         assert_contract(mock_client)
 
     def test_custom_provider_id_default(self) -> None:

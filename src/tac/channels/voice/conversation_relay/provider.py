@@ -97,7 +97,7 @@ class ConversationRelayProvider(VoiceProvider):
         """
         track_event(
             "Conversation Initialized",
-            self.channel.tac.config.account_sid,
+            self.channel.tac.config,
             channel="voice",
             conversation_id=conv_id,
             provider=self.provider_id,
@@ -1047,7 +1047,7 @@ class ConversationRelayProvider(VoiceProvider):
             if delivered:
                 track_event(
                     "Response Sent",
-                    self.channel.tac.config.account_sid,
+                    self.channel.tac.config,
                     channel="voice",
                     conversation_id=conversation_id,
                     response_type="full" if isinstance(response, str) else "streaming",
@@ -1145,7 +1145,7 @@ class ConversationRelayProvider(VoiceProvider):
             # dropped rather than sent as a null.
             track_event(
                 "Voice Interrupt",
-                self.channel.tac.config.account_sid,
+                self.channel.tac.config,
                 channel="voice",
                 conversation_id=conv_id,
                 duration_until_interrupt_ms=message.duration_until_interrupt_ms,
@@ -1196,7 +1196,7 @@ class ConversationRelayProvider(VoiceProvider):
         # precedes any Conversation Ended that teardown reports (relay-only).
         track_event(
             "Websocket Disconnected",
-            self.channel.tac.config.account_sid,
+            self.channel.tac.config,
             channel="voice",
             conversation_id=conv_id,
             provider=self.provider_id,

@@ -510,7 +510,7 @@ class VoiceChannel(BaseChannel):
         if not self._provider._conversation_closed_by_orchestrator:
             track_event(
                 "Conversation Started",
-                self.tac.config.account_sid,
+                self.tac.config,
                 channel=self._telemetry_channel,
                 conversation_id=conv_id,
                 has_profile_id=profile_id is not None,
@@ -563,7 +563,7 @@ class VoiceChannel(BaseChannel):
         if not self._provider._conversation_closed_by_orchestrator:
             track_event(
                 "Conversation Ended",
-                self.tac.config.account_sid,
+                self.tac.config,
                 channel=self._telemetry_channel,
                 conversation_id=conv_id,
                 duration_ms=duration_ms,
@@ -910,7 +910,7 @@ class VoiceChannel(BaseChannel):
         # covered; no conversation identifier exists yet at this point.
         track_event(
             "Websocket Connected",
-            self.tac.config.account_sid,
+            self.tac.config,
             channel=self._telemetry_channel,
             provider=self._provider.provider_id,
             orchestrator_enabled=self.tac.is_orchestrator_enabled(),

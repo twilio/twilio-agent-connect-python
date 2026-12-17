@@ -190,7 +190,7 @@ class BaseChannel(ABC):
             return
         track_event(
             "Conversation Started",
-            self.tac.config.account_sid,
+            self.tac.config,
             channel=self._telemetry_channel,
             conversation_id=participant.conversation_id,
             has_profile_id=participant.profile_id is not None,
@@ -204,7 +204,7 @@ class BaseChannel(ABC):
         """
         track_event(
             "Conversation Ended",
-            self.tac.config.account_sid,
+            self.tac.config,
             channel=self._telemetry_channel,
             conversation_id=conversation_id,
             duration_ms=duration_ms,

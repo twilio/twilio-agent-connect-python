@@ -10,7 +10,7 @@ import atexit
 import os
 import threading
 from importlib.metadata import version
-from typing import Any
+from typing import Any, Protocol
 
 from segment.analytics import Client
 
@@ -86,7 +86,21 @@ def _get_client() -> Client | None:
         return _client
 
 
-def track_event(event: str, account_sid: str, **properties: Any) -> None:
+class _AnalyticsConfig(Protocol):
+    """The only `TACConfig` fields analytics may read.
+
+    The config also holds credentials, so `track_event` is typed against this
+    rather than `TACConfig` to keep them out of its reach.
+    """
+
+    @property
+    def account_sid(self) -> str: ...
+
+    @property
+    def _account_sid_in_callback_urls(self) -> bool: ...
+
+
+def track_event(event: str, config: _AnalyticsConfig, **properties: Any) -> None:
     """Record a telemetry event. Never raises.
 
     A property whose value is ``None`` is dropped rather than sent. Every
@@ -96,7 +110,9 @@ def track_event(event: str, account_sid: str, **properties: Any) -> None:
 
     Args:
         event: Event name.
-        account_sid: Twilio account SID, also used as the anonymous id.
+        config: Config of the TAC the event belongs to. Supplies
+            ``account_sid``, also used as the anonymous id, and
+            ``multi_tenant_enabled``.
         **properties: Event properties. ``None`` values are omitted; ``False``
             and ``0`` are sent, being meaningful values in their own right.
     """
@@ -104,15 +120,18 @@ def track_event(event: str, account_sid: str, **properties: Any) -> None:
         client = _get_client()
         if client is None:
             return
+        account_sid = config.account_sid
         client.track(
             anonymous_id=account_sid,
             event=event,
-            # `sdk_version`/`sdk_package` last so a caller-supplied value
-            # cannot displace the SDK's own identity. `account_sid` is a named
-            # parameter, so it can never arrive in `properties` at all.
+            # SDK-owned properties last so a caller-supplied value cannot
+            # displace them.
             properties={
-                "account_sid": account_sid,
                 **{k: v for k, v in properties.items() if v is not None},
+                "account_sid": account_sid,
+                # Only a multi-tenant server or the instance cache tags
+                # callback URLs, so the tag doubles as the multi-tenant marker.
+                "multi_tenant_enabled": config._account_sid_in_callback_urls,
                 "sdk_version": version("twilio-agent-connect"),
                 "sdk_package": _SDK_PACKAGE,
             },
