@@ -227,6 +227,26 @@ class TestInboundCallTwiml:
         assert response.status_code == 403
 
     @pytest.mark.asyncio
+    async def test_rejects_a_repeated_form_parameter_before_the_lookup(self) -> None:
+        tenants = Tenants(make_tac(SID_A))
+        server = make_server(tenants)
+        params = call_params(SID_A)
+        signature = form_signature(TOKEN_A, f"{BASE}/twiml", params)
+        body = urlencode(params) + "&" + urlencode({"From": params["From"]})
+        async with AsyncClient(transport=ASGITransport(app=server.app), base_url=BASE) as client:
+            response = await client.post(
+                "/twiml",
+                content=body,
+                headers={
+                    "content-type": "application/x-www-form-urlencoded",
+                    "X-Twilio-Signature": signature,
+                },
+            )
+        assert response.status_code == 403
+        assert response.json() == {"error": "Invalid webhook signature"}
+        assert tenants.calls == []
+
+    @pytest.mark.asyncio
     async def test_rejects_an_unsigned_request(self) -> None:
         server = make_server(Tenants(make_tac(SID_A)))
         response = await post_form(server, "/twiml", call_params(SID_A), None)
@@ -1089,6 +1109,13 @@ class TestWebSocket:
         tenants = Tenants(make_tac(SID_A))
         server = make_server(tenants)
         refused = self._refused(server, f"/ws?accountSid={SID_A}&accountSid={SID_A}", {})
+        assert refused.status_code == 403
+        assert tenants.calls == []
+
+    def test_refuses_a_repeated_query_parameter_with_403(self) -> None:
+        tenants = Tenants(make_tac(SID_A))
+        server = make_server(tenants)
+        refused = self._refused(server, f"/ws?accountSid={SID_A}&a=1&a=1", self._signed())
         assert refused.status_code == 403
         assert tenants.calls == []
 
