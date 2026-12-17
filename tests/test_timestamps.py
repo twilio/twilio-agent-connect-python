@@ -1,6 +1,6 @@
 """Tests for ISO 8601 helpers used on Conversation Orchestrator payloads."""
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import pytest
 
@@ -9,18 +9,16 @@ from tac.utils.timestamps import elapsed_ms, parse_iso8601
 
 class TestParseIso8601:
     def test_trailing_z(self) -> None:
-        assert parse_iso8601("2026-09-30T10:00:00Z") == datetime(
-            2026, 9, 30, 10, 0, tzinfo=timezone.utc
-        )
+        assert parse_iso8601("2026-09-30T10:00:00Z") == datetime(2026, 9, 30, 10, 0, tzinfo=UTC)
 
     def test_offset(self) -> None:
         assert parse_iso8601("2026-09-30T12:00:00+02:00") == datetime(
-            2026, 9, 30, 10, 0, tzinfo=timezone.utc
+            2026, 9, 30, 10, 0, tzinfo=UTC
         )
 
     def test_naive_is_taken_as_utc(self) -> None:
         parsed = parse_iso8601("2026-09-30T10:00:00")
-        assert parsed == datetime(2026, 9, 30, 10, 0, tzinfo=timezone.utc)
+        assert parsed == datetime(2026, 9, 30, 10, 0, tzinfo=UTC)
 
     def test_fractional_seconds(self) -> None:
         parsed = parse_iso8601("2026-09-30T10:00:00.500Z")

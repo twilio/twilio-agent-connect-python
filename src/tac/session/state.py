@@ -34,7 +34,7 @@ class SessionState:
             self.stream_task.cancel()
             try:
                 await asyncio.wait_for(self.stream_task, timeout=TASK_CANCELLATION_TIMEOUT)
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 logger.error(
                     "Task cancellation timed out. "
                     "The stream generator is not handling cancellation properly."

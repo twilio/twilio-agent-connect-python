@@ -316,10 +316,10 @@ class TestFunctionTool:
 
     def test_function_tool_with_literal_and_enum(self):
         """Test function_tool with Literal types (enhanced capability)."""
-        from enum import Enum
+        from enum import StrEnum
         from typing import Literal
 
-        class Priority(str, Enum):
+        class Priority(StrEnum):
             LOW = "low"
             MEDIUM = "medium"
             HIGH = "high"
@@ -438,9 +438,9 @@ class TestTypeToJsonSchema:
 
     def test_enum_type(self):
         """Test conversion of Enum types (new capability with TypeAdapter)."""
-        from enum import Enum
+        from enum import StrEnum
 
-        class Channel(str, Enum):
+        class Channel(StrEnum):
             SMS = "sms"
             VOICE = "voice"
             EMAIL = "email"

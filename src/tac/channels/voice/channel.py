@@ -3,7 +3,7 @@ from __future__ import annotations
 import asyncio
 import copy
 from collections.abc import AsyncGenerator, Awaitable, Callable
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from twilio.twiml.voice_response import VoiceResponse
@@ -54,7 +54,7 @@ def _created_at_key(conversation: ConversationResponse) -> datetime:
     sorts first (``datetime.min``), so a conversation with good data always
     wins over one without.
     """
-    return parse_iso8601(conversation.created_at) or datetime.min.replace(tzinfo=timezone.utc)
+    return parse_iso8601(conversation.created_at) or datetime.min.replace(tzinfo=UTC)
 
 
 class VoiceChannel(BaseChannel):

@@ -62,9 +62,9 @@ docs/                    # MkDocs sources for the published API reference
 
 ## Code Conventions
 
-- **Python 3.10+**: `requires-python` is `>=3.10,<4`. Use built-in generics (`list[str]`, `dict[str, Any]`) and union syntax (`X | None`) instead of `typing.List`, `typing.Optional`, `typing.Union`.
+- **Python 3.11+**: `requires-python` is `>=3.11,<4`. Use built-in generics (`list[str]`, `dict[str, Any]`) and union syntax (`X | None`) instead of `typing.List`, `typing.Optional`, `typing.Union`.
 - **mypy**: `disallow_untyped_defs`, `disallow_incomplete_defs`, `warn_return_any`, `warn_unreachable` and `strict_equality` are on (not `strict = true`), with the `pydantic.mypy` plugin. Every function needs full type hints.
-- **ruff**: Line length 100, target `py310`, rule sets `E W F I B C4 UP N`, isort ordering with `tac` as first-party and `combine-as-imports`, double quotes, `docstring-code-format`.
+- **ruff**: Line length 100, target `py311`, rule sets `E W F I B C4 UP N`, isort ordering with `tac` as first-party and `combine-as-imports`, double quotes, `docstring-code-format`.
 - **Pydantic v2**: Use `Field(alias=...)` for API name mapping, `model_config = {"populate_by_name": True}`, and `.model_dump(by_alias=True, exclude_none=True)` for API payloads.
 - **Pre-commit**: `.pre-commit-config.yaml` runs ruff, ruff-format and mypy.
 
@@ -137,7 +137,7 @@ Tests live in `tests/` and use pytest. pytest-asyncio runs in strict mode, so as
 - Mock the Twilio API clients rather than calling Twilio. `tests/conftest.py` auto-mocks `ConversationClient.get_configuration` (opt out with `@pytest.mark.no_auto_mock`) and sets `TAC_ANALYTICS_DISABLED=true`.
 - Call `assert_no_residual_state` (`tests/voice_invariants.py`) after voice tests that end a call.
 
-CI (`.github/workflows/ci.yml`) runs lockfile hygiene, ruff, mypy, tests on Python 3.10–3.14, and a package build that installs the wheel and imports `tac`. Installs use `uv sync --frozen`, so commit `uv.lock` with any dependency change.
+CI (`.github/workflows/ci.yml`) runs lockfile hygiene, ruff, mypy, tests on Python 3.11–3.14, and a package build that installs the wheel and imports `tac`. Installs use `uv sync --frozen`, so commit `uv.lock` with any dependency change.
 
 ## Documentation
 

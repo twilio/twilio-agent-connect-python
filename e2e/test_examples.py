@@ -6,7 +6,7 @@ Each test starts one example, named by its path from the repo root, as the agent
 from __future__ import annotations
 
 from collections.abc import Callable
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from e2e.harness.agent import AgentAccount
 from e2e.harness.customer import Customer
@@ -33,7 +33,7 @@ def test_overview_voice(
 ) -> None:
     """`getting_started/examples/overview.py`: speech on a call gets its simulated LLM reply."""
     run_example("getting_started/examples/overview.py")
-    started = datetime.now(timezone.utc)
+    started = datetime.now(UTC)
     customer_call = customer.call("Hello from the end to end test.")
     try:
         # The call is this test's own, so it scopes the turns; speech can't carry a nonce.

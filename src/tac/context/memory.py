@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from typing import Any, TypeVar
 
 import httpx
@@ -350,7 +350,7 @@ class MemoryClient(BaseAPIClient):
         if conversation_ids:
             observation["conversationIds"] = conversation_ids
         if occurred_at is None or not occurred_at.strip():
-            occurred_at = datetime.now(timezone.utc).isoformat()
+            occurred_at = datetime.now(UTC).isoformat()
         observation["occurredAt"] = occurred_at
 
         payload: dict[str, Any] = {"observations": [observation]}

@@ -49,7 +49,7 @@ If your issue appears to be a bug, and hasn't been reported, open a new issue. H
 - **Overview of the Issue** - if an error is being thrown, include the stack trace
 - **Motivation / Use Case** - explain why this is a bug for you
 - **SDK Version** - which version of the SDK are you using?
-- **Python Version** - which version of Python are you running? (must be 3.10+)
+- **Python Version** - which version of Python are you running? (must be 3.11+)
 - **Operating System** - if relevant
 - **Reproduce the Error** - provide steps or an isolated code snippet that reproduces the issue
 - **Related Issues** - has a similar issue been reported before?
@@ -103,7 +103,7 @@ To ensure consistency throughout the source code, keep these rules in mind as yo
 - **Type Safety** - Code must pass `make type-check` (mypy with the project's configured strictness settings).
 - **Linting** - Code must pass `make lint` (ruff).
 - **Formatting** - Code must pass `make format` (ruff format — line length 100). Run `make format` to auto-fix.
-- **Python Version** - Target Python 3.10+. Use modern syntax (type unions with `|`, etc.).
+- **Python Version** - Target Python 3.11+. Use modern syntax (type unions with `|`, etc.).
 - **Validation** - Use [Pydantic](https://docs.pydantic.dev/) for runtime validation and type inference.
 
 ## Security
