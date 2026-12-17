@@ -488,7 +488,7 @@ class GPTLiveProvider(MediaStreamsOpenAIProvider[_CallState]):
             else:
                 try:
                     await asyncio.wait_for(call.closed_event.wait(), timeout=_CLOSE_TIMEOUT_SECONDS)
-                except asyncio.TimeoutError:
+                except TimeoutError:
                     self.logger.debug(
                         "Timed out waiting for session.closed", conversation_id=conv_id
                     )

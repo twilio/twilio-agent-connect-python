@@ -12,7 +12,7 @@
   </h2>
 
   <div align="center">
-    <a href="https://github.com/twilio/twilio-agent-connect-python"><img alt="Python SDK" src="https://img.shields.io/badge/Python-3.10+-3776AB.svg"/></a>
+    <a href="https://github.com/twilio/twilio-agent-connect-python"><img alt="Python SDK" src="https://img.shields.io/badge/Python-3.11+-3776AB.svg"/></a>
     <a href="https://pypi.org/project/twilio-agent-connect/"><img alt="PyPI" src="https://img.shields.io/pypi/v/twilio-agent-connect.svg"/></a>
     <a href="https://github.com/twilio/twilio-agent-connect-python/actions/workflows/ci.yml"><img alt="CI" src="https://github.com/twilio/twilio-agent-connect-python/actions/workflows/ci.yml/badge.svg"/></a>
     <a href="https://github.com/twilio/twilio-agent-connect-python/blob/main/LICENSE"><img alt="License" src="https://img.shields.io/badge/license-MIT-green.svg"/></a>
@@ -68,7 +68,7 @@ pip install "twilio-agent-connect[server,gpt-live]"         # OpenAI GPT-Live
 pip install "twilio-agent-connect[server,openai-realtime]"  # OpenAI Realtime
 ```
 
-TAC requires **Python 3.10 or newer**.
+TAC requires **Python 3.11 or newer**.
 
 ## Quick Examples
 

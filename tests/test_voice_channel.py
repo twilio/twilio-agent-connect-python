@@ -1676,7 +1676,7 @@ class TestVoiceChannel:
         # Wait for cancellation to complete
         try:
             await asyncio.wait_for(old_task, timeout=5.0)
-        except (asyncio.CancelledError, asyncio.TimeoutError, Exception):
+        except (TimeoutError, asyncio.CancelledError, Exception):
             pass  # Expected
 
         # Verify cancellation happened

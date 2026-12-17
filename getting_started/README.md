@@ -4,7 +4,7 @@ This guide will walk you through setting up and running your first TAC applicati
 
 ## Prerequisites
 
-1. **Python 3.10+** installed
+1. **Python 3.11+** installed
 2. **Twilio account** with a phone number that has both **Voice** and **Messaging** capabilities enabled. Messaging requires [A2P 10DLC registration](https://www.twilio.com/docs/messaging/compliance/a2p-10dlc) for US long-code numbers before the number can send SMS.
 3. **API key** for the SDK you're using (e.g., OpenAI API key)
 4. **ngrok** or similar tunneling tool for local development

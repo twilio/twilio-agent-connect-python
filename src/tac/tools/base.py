@@ -382,8 +382,7 @@ def _injected_base_type(param_type: object) -> object | None:
 
     For Annotated[T, InjectedToolArg] this is T. When the marker sits inside a union,
     the other arms are kept, so `Annotated[str, InjectedToolArg] | None` yields
-    `str | None`. Python 3.10's get_type_hints wraps a parameter defaulting to None
-    in Optional[...], which hides the marker one level down.
+    `str | None`.
     """
     origin: object = get_origin(param_type)
 

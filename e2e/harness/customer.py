@@ -10,7 +10,7 @@ from __future__ import annotations
 import time
 import warnings
 from dataclasses import dataclass
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from xml.sax.saxutils import escape
 
 from twilio.rest import Client
@@ -72,7 +72,7 @@ class Customer:
         never matches.
         """
         # DateSent filtering is coarse, so look back a little and match on the body.
-        since = datetime.now(timezone.utc) - timedelta(minutes=5)
+        since = datetime.now(UTC) - timedelta(minutes=5)
         deadline = time.monotonic() + timeout
         latest: list[str] = []
         while time.monotonic() < deadline:
