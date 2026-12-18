@@ -15,7 +15,7 @@ from tac.models.tac import TACMemoryResponse
 
 
 def _agent_participant(
-    address: str = "whatsapp:twilio_signal_test_agent",
+    address: str = "whatsapp:+15550000001",
     participant_id: str = "comms_participant_agent",
 ) -> ParticipantResponse:
     return ParticipantResponse(
@@ -83,7 +83,7 @@ def create_communication_created_webhook(
             "channelId": None,
             "recipients": [
                 {
-                    "address": "whatsapp:twilio_signal_test_agent",
+                    "address": "whatsapp:+15550000001",
                     "channel": "WHATSAPP",
                     "participantId": "comms_participant_agent",
                     "deliveryStatus": "DELIVERED",
@@ -105,7 +105,7 @@ def create_conversation_updated_webhook(
         "data": {
             "id": conversation_id,
             "accountId": "ACtest123",
-            "configurationId": "default_config",
+            "configurationId": "conv_configuration_default0000000000000000000",
             "serviceId": "IStest123",
             "status": status,
             "name": "Test Conversation",
@@ -123,9 +123,9 @@ def get_test_config() -> dict[str, Any]:
         "auth_token": "test_token_123",
         "api_key": "SK123",
         "api_secret": "test_api_token",
-        "conversation_configuration_id": "default_config",
+        "conversation_configuration_id": "conv_configuration_default0000000000000000000",
         "phone_number": "+15551234567",
-        "whatsapp_number": "whatsapp:twilio_signal_test_agent",
+        "whatsapp_number": "whatsapp:+15550000001",
     }
 
 
@@ -172,7 +172,7 @@ async def test_is_default_agent_address_configured(mock_tac: TAC) -> None:
     """Test agent address detection with configured whatsapp_number from TAC config."""
     channel = WhatsAppChannel(mock_tac, config=WhatsAppChannelConfig())
 
-    assert channel.is_default_agent_address("whatsapp:twilio_signal_test_agent") is True
+    assert channel.is_default_agent_address("whatsapp:+15550000001") is True
     assert channel.is_default_agent_address("whatsapp:+12345678901") is False
 
 
@@ -229,7 +229,7 @@ async def test_communication_created_webhook(whatsapp_channel: WhatsAppChannel) 
             "type": "AI_AGENT",
             "addresses": [
                 ParticipantAddress(
-                    channel="WHATSAPP", address="whatsapp:twilio_signal_test_agent", channel_id=None
+                    channel="WHATSAPP", address="whatsapp:+15550000001", channel_id=None
                 )
             ],
         }
@@ -303,7 +303,7 @@ async def test_communication_from_agent_ignored(whatsapp_channel: WhatsAppChanne
         participant_id="part_agent",
         message_text="Agent message",
         timestamp="2025-01-15T10:15:30Z",
-        author_address="whatsapp:twilio_signal_test_agent",
+        author_address="whatsapp:+15550000001",
     )
 
     await whatsapp_channel.process_webhook(webhook)
@@ -347,7 +347,7 @@ async def test_conversation_updated_closed(whatsapp_channel: WhatsAppChannel) ->
             "type": "AI_AGENT",
             "addresses": [
                 ParticipantAddress(
-                    channel="WHATSAPP", address="whatsapp:twilio_signal_test_agent", channel_id=None
+                    channel="WHATSAPP", address="whatsapp:+15550000001", channel_id=None
                 )
             ],
         }
@@ -455,7 +455,7 @@ async def test_webhook_deduplication(whatsapp_channel: WhatsAppChannel) -> None:
             "type": "AI_AGENT",
             "addresses": [
                 ParticipantAddress(
-                    channel="WHATSAPP", address="whatsapp:twilio_signal_test_agent", channel_id=None
+                    channel="WHATSAPP", address="whatsapp:+15550000001", channel_id=None
                 )
             ],
         }
@@ -540,7 +540,7 @@ async def test_initiate_outbound_conversation(mock_tac: TAC) -> None:
                 account_id="ACtest123",
                 name="Agent",
                 type="AI_AGENT",
-                addresses=[{"channel": "WHATSAPP", "address": "whatsapp:twilio_signal_test_agent"}],
+                addresses=[{"channel": "WHATSAPP", "address": "whatsapp:+15550000001"}],
             ),
         ]
 
@@ -587,7 +587,7 @@ async def test_memory_mode_enabled(mock_tac: TAC) -> None:
             "type": "AI_AGENT",
             "addresses": [
                 ParticipantAddress(
-                    channel="WHATSAPP", address="whatsapp:twilio_signal_test_agent", channel_id=None
+                    channel="WHATSAPP", address="whatsapp:+15550000001", channel_id=None
                 )
             ],
         }
@@ -678,12 +678,12 @@ async def test_whatsapp_outbound_from_selects_configured_number() -> None:
 async def test_inbound_agent_address_derived_from_recipient() -> None:
     """Reconcile is called with the webhook's recipient number as the agent address."""
     cfg = get_test_config()
-    cfg["whatsapp_numbers"] = ["whatsapp:twilio_signal_test_agent", "whatsapp:alt_agent"]
+    cfg["whatsapp_numbers"] = ["whatsapp:+15550000001", "whatsapp:+15550000002"]
     tac = TAC(cfg)
     channel = WhatsAppChannel(tac)
 
     agent_p = _agent_participant(
-        address="whatsapp:alt_agent", participant_id="comms_participant_agent2"
+        address="whatsapp:+15550000002", participant_id="comms_participant_agent2"
     )
     customer_p = _customer_participant()
     tac.conversation_orchestrator_client.list_participants = AsyncMock(
@@ -695,18 +695,18 @@ async def test_inbound_agent_address_derived_from_recipient() -> None:
         webhook = create_communication_created_webhook(
             "conv1", "cust_pid", "hello", "2025-01-01T00:00:01.000Z"
         )
-        webhook["data"]["recipients"][0]["address"] = "whatsapp:alt_agent"
+        webhook["data"]["recipients"][0]["address"] = "whatsapp:+15550000002"
         await channel.process_webhook(webhook)
 
     session_arg = mock_reconcile.await_args.args[0]
     assert session_arg.ai_agent_info is not None
-    assert session_arg.ai_agent_info.address == "whatsapp:alt_agent"
+    assert session_arg.ai_agent_info.address == "whatsapp:+15550000002"
 
 
 @pytest.mark.asyncio
 async def test_inbound_to_unconfigured_number_is_dropped() -> None:
     """A message whose recipient is not in the allowlist is dropped + reported."""
-    tac = TAC(get_test_config())  # only whatsapp:twilio_signal_test_agent
+    tac = TAC(get_test_config())  # only whatsapp:+15550000001
     channel = WhatsAppChannel(tac)
 
     on_error = AsyncMock()
@@ -718,7 +718,7 @@ async def test_inbound_to_unconfigured_number_is_dropped() -> None:
         webhook = create_communication_created_webhook(
             "conv2", "cust_pid", "hi", "2025-01-01T00:00:02.000Z"
         )
-        webhook["data"]["recipients"][0]["address"] = "whatsapp:unconfigured_agent"
+        webhook["data"]["recipients"][0]["address"] = "whatsapp:+15550000003"
         await channel.process_webhook(webhook)
 
     mock_reconcile.assert_not_awaited()
@@ -731,11 +731,11 @@ async def test_inbound_without_channel_recipients_falls_back() -> None:
     """No WhatsApp recipient in the webhook → the agent address is whichever
     configured sender the conversation's participants hold, not blindly the default."""
     cfg = get_test_config()
-    cfg["whatsapp_numbers"] = ["whatsapp:twilio_signal_test_agent", "whatsapp:alt_agent"]
+    cfg["whatsapp_numbers"] = ["whatsapp:+15550000001", "whatsapp:+15550000002"]
     tac = TAC(cfg)
     channel = WhatsAppChannel(tac)
 
-    agent_p = _agent_participant(address="whatsapp:alt_agent")
+    agent_p = _agent_participant(address="whatsapp:+15550000002")
     customer_p = _customer_participant()
     tac.conversation_orchestrator_client.list_participants = AsyncMock(
         return_value=[agent_p, customer_p]
@@ -751,4 +751,4 @@ async def test_inbound_without_channel_recipients_falls_back() -> None:
 
     session_arg = mock_reconcile.await_args.args[0]
     assert session_arg.ai_agent_info is not None
-    assert session_arg.ai_agent_info.address == "whatsapp:alt_agent"
+    assert session_arg.ai_agent_info.address == "whatsapp:+15550000002"

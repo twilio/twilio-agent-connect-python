@@ -23,7 +23,7 @@ def config(**overrides: Any) -> TACConfig:
         "auth_token": "token",
         "api_key": "SKkey",
         "api_secret": "secret",
-        "conversation_configuration_id": "conv_configuration_test123",
+        "conversation_configuration_id": "conv_configuration_test1230000000000000000000",
         "phone_number": "+15555550100",
         "voice_public_domain": "agents.example.com",
     }

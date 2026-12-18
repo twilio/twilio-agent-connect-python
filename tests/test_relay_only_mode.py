@@ -39,7 +39,7 @@ def orchestrated_config() -> dict:
         **relay_only_config(),
         "api_key": "SK123",
         "api_secret": "test_api_token",
-        "conversation_configuration_id": "conv_configuration_test123",
+        "conversation_configuration_id": "conv_configuration_test1230000000000000000000",
     }
 
 

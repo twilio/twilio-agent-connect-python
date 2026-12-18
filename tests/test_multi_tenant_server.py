@@ -62,7 +62,9 @@ def tenant_config(sid: str, **overrides: object) -> dict[str, Any]:
 
 def make_tac(sid: str, *, voice: bool = True, sms: bool = False, **overrides: object) -> TAC:
     if sms:
-        overrides.setdefault("conversation_configuration_id", "conv_configuration_test")
+        overrides.setdefault(
+            "conversation_configuration_id", "conv_configuration_test0000000000000000000000"
+        )
     tac = TAC(tenant_config(sid, **overrides))
     if voice:
         tac.register_channel(VoiceChannel(tac))

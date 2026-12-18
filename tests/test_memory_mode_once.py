@@ -37,9 +37,9 @@ def get_test_config() -> dict[str, Any]:
         "auth_token": "test_token_123",
         "api_key": "SK123",
         "api_secret": "test_api_token",
-        "conversation_configuration_id": "conv_configuration_test123",
+        "conversation_configuration_id": "conv_configuration_test1230000000000000000000",
         "phone_number": "+15551234567",
-        "rcs_sender_id": "rcs_sender_test",
+        "rcs_sender_id": "rcs:rcs_sender_test",
         "whatsapp_number": "whatsapp:+15551234567",
         "memory_config": TwilioMemoryConfig(trait_groups=["Contact"]),
     }
@@ -159,7 +159,7 @@ class TestVoiceOnceMode:
                 "data": {
                     "id": "CH_once",
                     "status": "INACTIVE",
-                    "configurationId": "conv_configuration_test123",
+                    "configurationId": "conv_configuration_test1230000000000000000000",
                 },
             }
         )
@@ -180,7 +180,7 @@ class TestVoiceOnceMode:
                 "data": {
                     "id": "CH_once",
                     "status": "ACTIVE",
-                    "configurationId": "conv_configuration_test123",
+                    "configurationId": "conv_configuration_test1230000000000000000000",
                 },
             }
         )

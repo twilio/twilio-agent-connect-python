@@ -201,7 +201,9 @@ class TestTACConfigFromEnv:
 
     def _set_all_env_vars(self, monkeypatch: pytest.MonkeyPatch) -> None:
         """Helper to set all TACConfig environment variables."""
-        monkeypatch.setenv("TWILIO_CONVERSATION_CONFIGURATION_ID", "conv_configuration_123")
+        monkeypatch.setenv(
+            "TWILIO_CONVERSATION_CONFIGURATION_ID", "conv_configuration_12300000000000000000000000"
+        )
         monkeypatch.setenv("TWILIO_ACCOUNT_SID", "AC123")
         monkeypatch.setenv("TWILIO_AUTH_TOKEN", "test_auth_token")
         monkeypatch.setenv("TWILIO_API_KEY", "SK123")
@@ -214,7 +216,9 @@ class TestTACConfigFromEnv:
 
         config = TACConfig.from_env()
 
-        assert config.conversation_configuration_id == "conv_configuration_123"
+        assert (
+            config.conversation_configuration_id == "conv_configuration_12300000000000000000000000"
+        )
         assert config.account_sid == "AC123"
         assert config.auth_token == "test_auth_token"
         assert config.api_key == "SK123"
@@ -389,3 +393,69 @@ class TestTACConfigFromEnv:
         cfg = TACConfig.from_env()
         assert cfg.phone_number == "+1555"
         assert cfg.phone_numbers == ["+1555", "+1444"]
+
+
+class TestTACConfigFromEnvFormatChecks:
+    """from_env() goes through the same format checks as the constructor."""
+
+    @pytest.fixture(autouse=True)
+    def _required(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("TWILIO_ACCOUNT_SID", "AC123")
+        monkeypatch.setenv("TWILIO_AUTH_TOKEN", "test_auth_token")
+        monkeypatch.setenv("TWILIO_API_KEY", "SK123")
+        monkeypatch.setenv("TWILIO_API_SECRET", "test_api_token")
+        for name in (
+            "TWILIO_CONVERSATION_CONFIGURATION_ID",
+            "TWILIO_STUDIO_HANDOFF_FLOW_SID",
+            "TWILIO_RCS_SENDER_ID",
+            "TWILIO_RCS_SENDER_IDS",
+            "TWILIO_WHATSAPP_NUMBER",
+            "TWILIO_WHATSAPP_NUMBERS",
+        ):
+            monkeypatch.delenv(name, raising=False)
+
+    def test_blank_conversation_configuration_id_is_relay_only(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setenv("TWILIO_CONVERSATION_CONFIGURATION_ID", "")
+
+        assert TACConfig.from_env().conversation_configuration_id is None
+
+    @pytest.mark.parametrize(
+        ("name", "value", "message"),
+        [
+            (
+                "TWILIO_CONVERSATION_CONFIGURATION_ID",
+                "conv_configuration_test",
+                "Invalid Conversation Configuration ID format",
+            ),
+            (
+                "TWILIO_STUDIO_HANDOFF_FLOW_SID",
+                "FWxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
+                "Invalid Studio Flow SID format",
+            ),
+            ("TWILIO_RCS_SENDER_ID", "your_sender_id", "RCS sender ID must be in format"),
+            (
+                "TWILIO_RCS_SENDER_IDS",
+                "rcs:ok,your_sender_id",
+                "RCS sender ID must be in format",
+            ),
+            (
+                "TWILIO_WHATSAPP_NUMBER",
+                "whatsapp:+1xxxxxxxxxx",
+                "WhatsApp number must be in format",
+            ),
+            (
+                "TWILIO_WHATSAPP_NUMBERS",
+                "whatsapp:+15551234567,+15557654321",
+                "WhatsApp number must be in format",
+            ),
+        ],
+    )
+    def test_rejects_a_malformed_value(
+        self, monkeypatch: pytest.MonkeyPatch, name: str, value: str, message: str
+    ) -> None:
+        monkeypatch.setenv(name, value)
+
+        with pytest.raises(ValidationError, match=message):
+            TACConfig.from_env()

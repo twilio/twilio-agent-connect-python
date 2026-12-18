@@ -65,7 +65,7 @@ class TestConversationModels:
 
         for grouping_type in grouping_types:
             config_data = {
-                "id": "conv_configuration_test",
+                "id": "conv_configuration_test0000000000000000000000",
                 "description": f"Test config with {grouping_type}",
                 "conversationGroupingType": grouping_type,
                 "memoryStoreId": "MGtest123",
@@ -74,7 +74,7 @@ class TestConversationModels:
             config = ConversationConfiguration(**config_data)
 
             assert config.conversation_grouping_type == grouping_type
-            assert config.id == "conv_configuration_test"
+            assert config.id == "conv_configuration_test0000000000000000000000"
             assert config.memory_store_id == "MGtest123"
 
             # Verify model_dump uses alias
@@ -86,7 +86,7 @@ class TestConversationModels:
         response_data = {
             "id": "CH123456",
             "account_id": "AC123456",
-            "configuration_id": "conv_configuration_test123",
+            "configuration_id": "conv_configuration_test1230000000000000000000",
             "status": "ACTIVE",
             "name": "Test Conversation",
             "created_at": "2025-01-01T00:00:00Z",
@@ -97,7 +97,7 @@ class TestConversationModels:
 
         assert conversation.id == "CH123456"
         assert conversation.account_id == "AC123456"
-        assert conversation.configuration_id == "conv_configuration_test123"
+        assert conversation.configuration_id == "conv_configuration_test1230000000000000000000"
         assert conversation.status == "ACTIVE"
         assert conversation.name == "Test Conversation"
         assert conversation.created_at == "2025-01-01T00:00:00Z"
@@ -123,20 +123,22 @@ class TestConversationModels:
     def test_conversation_request_model(self):
         """Test ConversationRequest model with all fields."""
         request_data = {
-            "configuration_id": "conv_configuration_test123",
+            "configuration_id": "conv_configuration_test1230000000000000000000",
             "name": "Test Conversation",
         }
 
         request = ConversationRequest(**request_data)
 
-        assert request.configuration_id == "conv_configuration_test123"
+        assert request.configuration_id == "conv_configuration_test1230000000000000000000"
         assert request.name == "Test Conversation"
 
     def test_conversation_request_minimal(self):
         """Test ConversationRequest with only required fields."""
-        request = ConversationRequest(configuration_id="conv_configuration_test123")
+        request = ConversationRequest(
+            configuration_id="conv_configuration_test1230000000000000000000"
+        )
 
-        assert request.configuration_id == "conv_configuration_test123"
+        assert request.configuration_id == "conv_configuration_test1230000000000000000000"
         assert request.name is None
 
     def test_participant_request_model(self):
@@ -412,11 +414,11 @@ class TestConversationClient:
         client = ConversationClient(
             api_key="SK123456",
             api_secret="test_token",
-            configuration_id="conv_configuration_test123",
+            configuration_id="conv_configuration_test1230000000000000000000",
         )
 
         assert client.base_url == "https://conversations.twilio.com"
-        assert client.configuration_id == "conv_configuration_test123"
+        assert client.configuration_id == "conv_configuration_test1230000000000000000000"
         assert client.api_key == "SK123456"
         assert client.api_secret == "test_token"
 
@@ -424,7 +426,7 @@ class TestConversationClient:
         client = ConversationClient(
             api_key="SK123456",
             api_secret="test_token",
-            configuration_id="conv_configuration_test123",
+            configuration_id="conv_configuration_test1230000000000000000000",
             region="au1",
         )
         assert client.base_url == "https://conversations.au1.twilio.com"
@@ -433,7 +435,7 @@ class TestConversationClient:
         client = ConversationClient(
             api_key="SK123456",
             api_secret="test_token",
-            configuration_id="conv_configuration_test123",
+            configuration_id="conv_configuration_test1230000000000000000000",
         )
         assert client.base_url == "https://conversations.twilio.com"
 
@@ -445,7 +447,7 @@ class TestConversationClient:
         mock_response.json.return_value = {
             "id": "CH123456",
             "accountId": "AC123456",
-            "configurationId": "conv_configuration_test123",
+            "configurationId": "conv_configuration_test1230000000000000000000",
             "status": "ACTIVE",
         }
         mock_response.raise_for_status = Mock()
@@ -457,7 +459,7 @@ class TestConversationClient:
         client = ConversationClient(
             api_key="SK123456",
             api_secret="test_token",
-            configuration_id="conv_configuration_test123",
+            configuration_id="conv_configuration_test1230000000000000000000",
         )
 
         result = await client.create_conversation()
@@ -465,7 +467,7 @@ class TestConversationClient:
         # Verify API call
         mock_client.post.assert_called_once_with(
             "https://conversations.twilio.com/v2/Conversations",
-            json={"configurationId": "conv_configuration_test123"},
+            json={"configurationId": "conv_configuration_test1230000000000000000000"},
         )
 
         # Verify response
@@ -481,7 +483,7 @@ class TestConversationClient:
         mock_response.json.return_value = {
             "id": "CH123456",
             "accountId": "AC123456",
-            "configurationId": "conv_configuration_test123",
+            "configurationId": "conv_configuration_test1230000000000000000000",
             "name": "Customer Support",
             "status": "ACTIVE",
         }
@@ -494,7 +496,7 @@ class TestConversationClient:
         client = ConversationClient(
             api_key="SK123456",
             api_secret="test_token",
-            configuration_id="conv_configuration_test123",
+            configuration_id="conv_configuration_test1230000000000000000000",
         )
 
         result = await client.create_conversation(name="Customer Support")
@@ -502,7 +504,10 @@ class TestConversationClient:
         # Verify API call includes all parameters
         mock_client.post.assert_called_once_with(
             "https://conversations.twilio.com/v2/Conversations",
-            json={"configurationId": "conv_configuration_test123", "name": "Customer Support"},
+            json={
+                "configurationId": "conv_configuration_test1230000000000000000000",
+                "name": "Customer Support",
+            },
         )
 
         # Verify response
@@ -521,7 +526,7 @@ class TestConversationClient:
         client = ConversationClient(
             api_key="SK123456",
             api_secret="test_token",
-            configuration_id="conv_configuration_test123",
+            configuration_id="conv_configuration_test1230000000000000000000",
         )
 
         with pytest.raises(httpx.HTTPError, match="API Error"):
@@ -551,7 +556,7 @@ class TestConversationClient:
         client = ConversationClient(
             api_key="SK123456",
             api_secret="test_token",
-            configuration_id="conv_configuration_test123",
+            configuration_id="conv_configuration_test1230000000000000000000",
         )
 
         result = await client.update_participant(
@@ -590,7 +595,7 @@ class TestConversationClient:
         client = ConversationClient(
             api_key="SK123456",
             api_secret="test_token",
-            configuration_id="conv_configuration_test123",
+            configuration_id="conv_configuration_test1230000000000000000000",
         )
 
         with pytest.raises(httpx.HTTPError, match="API Error"):
@@ -625,7 +630,7 @@ class TestConversationClient:
         client = ConversationClient(
             api_key="SK123456",
             api_secret="test_token",
-            configuration_id="conv_configuration_test123",
+            configuration_id="conv_configuration_test1230000000000000000000",
         )
 
         result = await client.add_participant(
@@ -668,7 +673,7 @@ class TestConversationClient:
         client = ConversationClient(
             api_key="SK123456",
             api_secret="test_token",
-            configuration_id="conv_configuration_test123",
+            configuration_id="conv_configuration_test1230000000000000000000",
         )
 
         await client.add_participant(
@@ -700,7 +705,7 @@ class TestConversationClient:
         client = ConversationClient(
             api_key="SK123456",
             api_secret="test_token",
-            configuration_id="conv_configuration_test123",
+            configuration_id="conv_configuration_test1230000000000000000000",
         )
 
         with pytest.raises(httpx.HTTPStatusError):
@@ -716,7 +721,7 @@ class TestConversationClient:
         client = ConversationClient(
             api_key="SK123456",
             api_secret="test_token",
-            configuration_id="conv_configuration_test123",
+            configuration_id="conv_configuration_test1230000000000000000000",
         )
 
         # Verify credentials are stored
@@ -742,7 +747,7 @@ class TestConversationClient:
         client = ConversationClient(
             api_key="SK123456",
             api_secret="test_token",
-            configuration_id="conv_configuration_test999",
+            configuration_id="conv_configuration_test9990000000000000000000",
         )
 
         # Test create_conversation URL
@@ -787,7 +792,7 @@ class TestConversationClient:
         client = ConversationClient(
             api_key="SK123456",
             api_secret="test_token",
-            configuration_id="conv_configuration_test123",
+            configuration_id="conv_configuration_test1230000000000000000000",
         )
 
         # Create communication request
@@ -832,7 +837,7 @@ class TestConversationClient:
         client = ConversationClient(
             api_key="SK123456",
             api_secret="test_token",
-            configuration_id="conv_configuration_test123",
+            configuration_id="conv_configuration_test1230000000000000000000",
         )
 
         # Create communication request
@@ -916,7 +921,7 @@ class TestConversationClient:
         client = ConversationClient(
             api_key="SK123456",
             api_secret="test_token",
-            configuration_id="conv_configuration_test123",
+            configuration_id="conv_configuration_test1230000000000000000000",
         )
 
         result = await client.list_communications(conversation_id="CH123456")
@@ -955,7 +960,7 @@ class TestConversationClient:
         client = ConversationClient(
             api_key="SK123456",
             api_secret="test_token",
-            configuration_id="conv_configuration_test123",
+            configuration_id="conv_configuration_test1230000000000000000000",
         )
 
         result = await client.list_communications(
@@ -989,7 +994,7 @@ class TestConversationClient:
         client = ConversationClient(
             api_key="SK123456",
             api_secret="test_token",
-            configuration_id="conv_configuration_test123",
+            configuration_id="conv_configuration_test1230000000000000000000",
         )
 
         with pytest.raises(httpx.HTTPError, match="API Error"):
@@ -1017,7 +1022,7 @@ class TestConversationClient:
         client = ConversationClient(
             api_key="SK123456",
             api_secret="test_token",
-            configuration_id="conv_configuration_test123",
+            configuration_id="conv_configuration_test1230000000000000000000",
         )
 
         action_request = SendMessageActionRequest(
@@ -1088,7 +1093,7 @@ class TestConversationClient:
         client = ConversationClient(
             api_key="SK123456",
             api_secret="test_token",
-            configuration_id="conv_configuration_test123",
+            configuration_id="conv_configuration_test1230000000000000000000",
         )
 
         action_request = SendMessageActionRequest(
@@ -1129,7 +1134,7 @@ class TestConversationClient:
         client = ConversationClient(
             api_key="SK123456",
             api_secret="test_token",
-            configuration_id="conv_configuration_test123",
+            configuration_id="conv_configuration_test1230000000000000000000",
         )
 
         action_request = SendMessageActionRequest(
@@ -1158,7 +1163,7 @@ class TestConversationClient:
 
         mock_response = Mock()
         mock_response.json.return_value = {
-            "id": "conv_configuration_test123",
+            "id": "conv_configuration_test1230000000000000000000",
             "memoryStoreId": "MGtest123",
             "displayName": "Test Configuration",
             "description": "Test configuration description",
@@ -1174,19 +1179,21 @@ class TestConversationClient:
         client = ConversationClient(
             api_key="SK123456",
             api_secret="test_token",
-            configuration_id="conv_configuration_test123",
+            configuration_id="conv_configuration_test1230000000000000000000",
         )
 
         with patch.object(client, "_get_sync_client", return_value=mock_client):
-            result = client.get_configuration(configuration_id="conv_configuration_test123")
+            result = client.get_configuration(
+                configuration_id="conv_configuration_test1230000000000000000000"
+            )
 
         # Verify API call
-        expected_url = "https://conversations.twilio.com/v2/ControlPlane/Configurations/conv_configuration_test123"
+        expected_url = "https://conversations.twilio.com/v2/ControlPlane/Configurations/conv_configuration_test1230000000000000000000"
         mock_client.get.assert_called_once_with(expected_url)
 
         # Verify response
         assert isinstance(result, ConversationConfiguration)
-        assert result.id == "conv_configuration_test123"
+        assert result.id == "conv_configuration_test1230000000000000000000"
         assert result.memory_store_id == "MGtest123"
         assert result.display_name == "Test Configuration"
 
@@ -1210,12 +1217,14 @@ class TestConversationClient:
         client = ConversationClient(
             api_key="SK123456",
             api_secret="test_token",
-            configuration_id="conv_configuration_test123",
+            configuration_id="conv_configuration_test1230000000000000000000",
         )
 
         with patch.object(client, "_get_sync_client", return_value=mock_client):
             with pytest.raises(httpx.HTTPStatusError, match="401 Unauthorized"):
-                client.get_configuration(configuration_id="conv_configuration_test123")
+                client.get_configuration(
+                    configuration_id="conv_configuration_test1230000000000000000000"
+                )
 
     @pytest.mark.no_auto_mock
     def test_get_configuration_validation_error(self):
@@ -1223,14 +1232,16 @@ class TestConversationClient:
         mock_response = Mock()
         # Missing required field 'description'
         mock_response.json.return_value = {
-            "id": "conv_configuration_test123",
+            "id": "conv_configuration_test1230000000000000000000",
             "memoryStoreId": "MGtest123",
             "displayName": "Test Configuration",
             # Missing 'description' - required field
             "conversationGroupingType": "GROUP_BY_PARTICIPANT_ADDRESSES_AND_CHANNEL_TYPE",
         }
         mock_response.raise_for_status = Mock()
-        mock_response.text = '{"id":"conv_configuration_test123","memoryStoreId":"MGtest123"}'
+        mock_response.text = (
+            '{"id":"conv_configuration_test1230000000000000000000","memoryStoreId":"MGtest123"}'
+        )
 
         mock_client = Mock()
         mock_client.get = Mock(return_value=mock_response)
@@ -1240,14 +1251,16 @@ class TestConversationClient:
         client = ConversationClient(
             api_key="SK123456",
             api_secret="test_token",
-            configuration_id="conv_configuration_test123",
+            configuration_id="conv_configuration_test1230000000000000000000",
         )
 
         with patch.object(client, "_get_sync_client", return_value=mock_client):
             with pytest.raises(
                 ValueError, match="Invalid configuration response schema"
             ) as excinfo:
-                client.get_configuration(configuration_id="conv_configuration_test123")
+                client.get_configuration(
+                    configuration_id="conv_configuration_test1230000000000000000000"
+                )
         # The message names fields only and drops the chained pydantic error,
         # whose text repeats the response body.
         assert "MGtest123" not in str(excinfo.value)
@@ -1266,12 +1279,14 @@ class TestConversationClient:
         client = ConversationClient(
             api_key="SK123456",
             api_secret="test_token",
-            configuration_id="conv_configuration_test123",
+            configuration_id="conv_configuration_test1230000000000000000000",
         )
 
         with patch.object(client, "_get_sync_client", return_value=mock_client):
             with pytest.raises(httpx.NetworkError, match="Connection failed"):
-                client.get_configuration(configuration_id="conv_configuration_test123")
+                client.get_configuration(
+                    configuration_id="conv_configuration_test1230000000000000000000"
+                )
 
     @pytest.mark.no_auto_mock
     def test_get_configuration_with_group_by_profile(self):
@@ -1280,7 +1295,7 @@ class TestConversationClient:
 
         mock_response = Mock()
         mock_response.json.return_value = {
-            "id": "conv_configuration_test456",
+            "id": "conv_configuration_test4560000000000000000000",
             "memoryStoreId": "MGtest456",
             "displayName": "Profile-Based Configuration",
             "description": "Configuration using profile-based grouping",
@@ -1296,15 +1311,17 @@ class TestConversationClient:
         client = ConversationClient(
             api_key="SK123456",
             api_secret="test_secret",
-            configuration_id="conv_configuration_test456",
+            configuration_id="conv_configuration_test4560000000000000000000",
         )
 
         with patch.object(client, "_get_sync_client", return_value=mock_client):
-            result = client.get_configuration(configuration_id="conv_configuration_test456")
+            result = client.get_configuration(
+                configuration_id="conv_configuration_test4560000000000000000000"
+            )
 
         # Verify the model parses GROUP_BY_PROFILE correctly
         assert isinstance(result, ConversationConfiguration)
-        assert result.id == "conv_configuration_test456"
+        assert result.id == "conv_configuration_test4560000000000000000000"
         assert result.conversation_grouping_type == "GROUP_BY_PROFILE"
         assert result.memory_store_id == "MGtest456"
         assert result.display_name == "Profile-Based Configuration"
@@ -1320,7 +1337,9 @@ class TestConversationClient:
         mock_client.post = AsyncMock(return_value=mock_response)
         mock_async_client_class.return_value.__aenter__.return_value = mock_client
         client = ConversationClient(
-            api_key="SK1", api_secret="secret", configuration_id="conv_configuration_test123"
+            api_key="SK1",
+            api_secret="secret",
+            configuration_id="conv_configuration_test1230000000000000000000",
         )
 
         await client.create_conversation(metadata={"appointment_id": "apt_42"})
@@ -1328,7 +1347,7 @@ class TestConversationClient:
         mock_client.post.assert_called_once_with(
             "https://conversations.twilio.com/v2/Conversations",
             json={
-                "configurationId": "conv_configuration_test123",
+                "configurationId": "conv_configuration_test1230000000000000000000",
                 "metadata": {"appointment_id": "apt_42"},
             },
         )
@@ -1349,7 +1368,9 @@ class TestConversationClient:
         mock_client.post = AsyncMock(return_value=mock_response)
         mock_async_client_class.return_value.__aenter__.return_value = mock_client
         client = ConversationClient(
-            api_key="SK1", api_secret="secret", configuration_id="conv_configuration_test123"
+            api_key="SK1",
+            api_secret="secret",
+            configuration_id="conv_configuration_test1230000000000000000000",
         )
 
         with patch.object(client.logger, "error") as log_error:
@@ -1363,7 +1384,9 @@ class TestConversationClient:
     @pytest.mark.asyncio
     async def test_create_or_reuse_passes_metadata_to_create(self):
         client = ConversationClient(
-            api_key="SK1", api_secret="secret", configuration_id="conv_configuration_test123"
+            api_key="SK1",
+            api_secret="secret",
+            configuration_id="conv_configuration_test1230000000000000000000",
         )
         client.create_conversation = AsyncMock(
             return_value=ConversationResponse(id="CH1", account_id="AC1")
@@ -1387,7 +1410,9 @@ class TestConversationClient:
         mock_client.get = AsyncMock(return_value=mock_response)
         mock_async_client_class.return_value.__aenter__.return_value = mock_client
         client = ConversationClient(
-            api_key="SK1", api_secret="secret", configuration_id="conv_configuration_test123"
+            api_key="SK1",
+            api_secret="secret",
+            configuration_id="conv_configuration_test1230000000000000000000",
         )
 
         result = await client.get_conversation("CH1")
@@ -1411,7 +1436,9 @@ class TestConversationClient:
         mock_client.patch = AsyncMock(return_value=mock_response)
         mock_async_client_class.return_value.__aenter__.return_value = mock_client
         client = ConversationClient(
-            api_key="SK1", api_secret="secret", configuration_id="conv_configuration_test123"
+            api_key="SK1",
+            api_secret="secret",
+            configuration_id="conv_configuration_test1230000000000000000000",
         )
 
         result = await client.patch_conversation_metadata("CH1", {"appointment_id": "apt_42"})

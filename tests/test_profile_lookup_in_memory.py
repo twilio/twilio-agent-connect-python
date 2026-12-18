@@ -15,7 +15,7 @@ def get_test_config_with_memory() -> TACConfig:
     """Get test configuration with Twilio Memory."""
     return TACConfig(
         account_sid="ACtest123",
-        conversation_configuration_id="conv_configuration_test123",
+        conversation_configuration_id="conv_configuration_test1230000000000000000000",
         auth_token="test_token_123",
         api_key="SK123",
         api_secret="test_api_token",

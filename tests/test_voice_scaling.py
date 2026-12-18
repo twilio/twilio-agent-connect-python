@@ -35,7 +35,7 @@ from tac.models.session import AuthorInfo, ConversationSession
 from tac.session import ThreadSafeSessionManager
 from tests.voice_invariants import assert_no_residual_state
 
-CONFIGURATION_ID = "conv_configuration_test123"
+CONFIGURATION_ID = "conv_configuration_test1230000000000000000000"
 
 
 def get_test_config(**overrides: Any) -> dict:
@@ -303,7 +303,7 @@ class TestStatelessConversationClosed:
         tac.conversation_orchestrator_client.list_participants = list_participants
 
         webhook = closed_webhook("conv_other")
-        webhook["data"]["configurationId"] = "conv_configuration_someone_else"
+        webhook["data"]["configurationId"] = "conv_configuration_someoneelse000000000000000"
         await channel.process_webhook(webhook)
 
         assert ended == []

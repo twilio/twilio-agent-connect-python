@@ -22,7 +22,7 @@ def make_tac(**overrides: object) -> TAC:
         "api_secret": "secret",
         "phone_number": "+15555550100",
         "voice_public_domain": "agents.example.com",
-        "conversation_configuration_id": "conv_configuration_test",
+        "conversation_configuration_id": "conv_configuration_test0000000000000000000000",
     }
     config.update(overrides)
     return TAC(config=config)

@@ -31,7 +31,7 @@ from tac.models.memory import (
 from tac.models.outbound import InitiateMessagingConversationOptions
 from tac.models.session import ConversationSession
 
-CONFIGURATION_ID = "conv_configuration_test123"
+CONFIGURATION_ID = "conv_configuration_test1230000000000000000000"
 AGENT_NUMBER = "+15551234567"
 CUSTOMER_NUMBER = "+12345678901"
 
@@ -369,15 +369,20 @@ class TestGetAgentAddressCompatibility:
         ("channel_type", "expected"),
         [
             (SMSChannel, ParticipantAddress(channel="SMS", address=AGENT_NUMBER)),
-            (RCSChannel, ParticipantAddress(channel="RCS", address="rcs_sender")),
-            (WhatsAppChannel, ParticipantAddress(channel="WHATSAPP", address="+15559876543")),
+            (RCSChannel, ParticipantAddress(channel="RCS", address="rcs:rcs_sender")),
+            (
+                WhatsAppChannel,
+                ParticipantAddress(channel="WHATSAPP", address="whatsapp:+15559876543"),
+            ),
             (ChatChannel, ParticipantAddress(channel="CHAT", address="ai-assistant")),
         ],
     )
     def test_built_in_channels_answer_by_conversation_id(
         self, channel_type: type[Any], expected: ParticipantAddress
     ) -> None:
-        tac = TAC(get_test_config(rcs_sender_id="rcs_sender", whatsapp_number="+15559876543"))
+        tac = TAC(
+            get_test_config(rcs_sender_id="rcs:rcs_sender", whatsapp_number="whatsapp:+15559876543")
+        )
 
         assert channel_type(tac).get_agent_address("CH123") == expected
 

@@ -38,7 +38,7 @@ def get_test_config(**overrides: Any) -> dict[str, Any]:
         "auth_token": "test_token_123",
         "api_key": "SK123",
         "api_secret": "test_api_secret",
-        "conversation_configuration_id": "conv_configuration_test123",
+        "conversation_configuration_id": "conv_configuration_test1230000000000000000000",
         "phone_number": "+15551234567",
         "studio_handoff_flow_sid": "FW" + "a" * 32,
     }

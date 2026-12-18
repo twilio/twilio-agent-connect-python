@@ -21,6 +21,16 @@ CallEventKind = Literal["status", "amd", "recording"]
 CALL_EVENT_KINDS: tuple[CallEventKind, ...] = get_args(CallEventKind)
 """Iterable form of :data:`CallEventKind`, for registering every route."""
 
+_CONVERSATION_CONFIGURATION_ID_RE = re.compile(r"conv_configuration_[0-9a-z]{26}")
+_STUDIO_FLOW_SID_RE = re.compile(r"FW[0-9a-f]{32}")
+_RCS_SENDER_ID_RE = re.compile(r"rcs:.+")
+_RCS_SENDER_ID_MESSAGE = (
+    "RCS sender ID must be in format: rcs:<sender-id-or-phone> "
+    "(e.g., rcs:brand_acme_agent or rcs:+1234567890)"
+)
+_WHATSAPP_NUMBER_RE = re.compile(r"whatsapp:\+\d+")
+_WHATSAPP_NUMBER_MESSAGE = "WhatsApp number must be in format: whatsapp:+1234567890"
+
 
 def _split_csv_env(name: str) -> list[str]:
     """Parse a comma-separated env var into a stripped, non-empty list."""
@@ -281,6 +291,32 @@ class TACConfig(BaseModel):
             raise ValueError(
                 f"Invalid Twilio region format: '{v}' (must be a valid DNS label, "
                 "e.g., 'au1', 'ie1')"
+            )
+        return v
+
+    @field_validator("conversation_configuration_id", mode="before")
+    @classmethod
+    def _validate_conversation_configuration_id(cls, v: object) -> object:
+        if not isinstance(v, str):
+            return v
+        v = v.strip()
+        if not v:
+            return None
+        if not _CONVERSATION_CONFIGURATION_ID_RE.fullmatch(v):
+            raise ValueError("Invalid Conversation Configuration ID format")
+        return v
+
+    @field_validator("studio_handoff_flow_sid", mode="before")
+    @classmethod
+    def _validate_studio_handoff_flow_sid(cls, v: object) -> object:
+        if not isinstance(v, str):
+            return v
+        v = v.strip()
+        if not v:
+            return None
+        if not _STUDIO_FLOW_SID_RE.fullmatch(v):
+            raise ValueError(
+                "Invalid Studio Flow SID format (expected FW followed by 32 hex chars)"
             )
         return v
 
@@ -545,6 +581,15 @@ class TACConfig(BaseModel):
         self.whatsapp_number, self.whatsapp_numbers = self._normalize_sender_pair(
             self.whatsapp_number, self.whatsapp_numbers
         )
+        # The default sender is always the allowlist's first entry, so checking
+        # the allowlist covers both. Checked after normalization: blank entries
+        # are dropped and the rest are stripped first.
+        for sender in self.rcs_sender_ids:
+            if not _RCS_SENDER_ID_RE.fullmatch(sender):
+                raise ValueError(_RCS_SENDER_ID_MESSAGE)
+        for sender in self.whatsapp_numbers:
+            if not _WHATSAPP_NUMBER_RE.fullmatch(sender):
+                raise ValueError(_WHATSAPP_NUMBER_MESSAGE)
         return self
 
     conversation_intelligence_config: ConversationIntelligenceConfig | None = Field(
@@ -557,7 +602,7 @@ class TACConfig(BaseModel):
         use_enum_values=True,
         json_schema_extra={
             "example": {
-                "conversation_configuration_id": "conv_configuration_xxxxxxxxxxxxxxxxxx",
+                "conversation_configuration_id": "conv_configuration_xxxxxxxxxxxxxxxxxxxxxxxxxx",
                 "account_sid": "ACxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
                 "auth_token": "your_auth_token_here",
                 "api_key": "SKxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
