@@ -13,6 +13,7 @@ from types import UnionType
 from typing import (
     TYPE_CHECKING,
     Annotated,
+    Any,
     Union,
     get_args,
     get_origin,
@@ -76,7 +77,7 @@ class TACTool:
     params_json_schema: dict[str, object]
     _raw_implementation: Callable[..., object] = field(repr=False)
     _injected_args: dict[str, object] = field(default_factory=dict, init=False, repr=False)
-    _injected_param_types: dict[str, object] = field(default_factory=dict, init=False, repr=False)
+    _injected_param_types: dict[str, Any] = field(default_factory=dict, init=False, repr=False)
     _cached_callable: Callable[..., Awaitable[object]] | None = field(
         default=None, init=False, repr=False
     )
@@ -420,7 +421,7 @@ def _is_injected_arg_type(param_type: object) -> bool:
 
 def _extract_injected_param_types(
     func: Callable[..., object],
-) -> dict[str, object]:
+) -> dict[str, Any]:
     """
     Extract types of parameters marked with InjectedToolArg from function signature.
 
@@ -491,7 +492,7 @@ def _extract_schema_from_function(func: Callable[..., object]) -> dict[str, obje
     }
 
 
-def _type_to_json_schema(param_type: object) -> dict[str, object]:
+def _type_to_json_schema(param_type: Any) -> dict[str, object]:
     """
     Convert Python type to JSON schema using Pydantic TypeAdapter.
 

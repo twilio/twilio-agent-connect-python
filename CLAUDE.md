@@ -137,7 +137,7 @@ Tests live in `tests/` and use pytest. pytest-asyncio runs in strict mode, so as
 - Mock the Twilio API clients rather than calling Twilio. `tests/conftest.py` auto-mocks `ConversationClient.get_configuration` (opt out with `@pytest.mark.no_auto_mock`) and sets `TAC_ANALYTICS_DISABLED=true`.
 - Call `assert_no_residual_state` (`tests/voice_invariants.py`) after voice tests that end a call.
 
-CI (`.github/workflows/ci.yml`) runs lockfile hygiene, ruff, mypy, tests on Python 3.11–3.14, and a package build that installs the wheel and imports `tac`. Installs use `uv sync --frozen`, so commit `uv.lock` with any dependency change.
+CI (`.github/workflows/ci.yml`) runs lockfile hygiene, ruff, mypy, tests on Python 3.11–3.15, and a package build that installs the wheel and imports `tac`. Installs use `uv sync --frozen`, so commit `uv.lock` with any dependency change.
 
 ## Documentation
 
