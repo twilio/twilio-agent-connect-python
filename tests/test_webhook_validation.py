@@ -1,6 +1,7 @@
 """Tests for Twilio webhook signature validation."""
 
 from hashlib import sha256
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -504,3 +505,103 @@ class TestBuildWebsocketSignatureDependency:
             with TestClient(app).websocket_connect("/ws"):
                 pass
         assert refused.value.code == 1008
+
+
+class TestRepeatedParameters:
+    """A request that repeats a parameter name is refused, even when signed."""
+
+    TOKEN = "test_token"
+
+    def _http_client(self) -> Any:
+        from fastapi import Depends, FastAPI, Request
+        from fastapi.testclient import TestClient
+
+        app = FastAPI()
+
+        @app.post("/twiml", dependencies=[Depends(build_http_signature_dependency(self.TOKEN))])
+        async def twiml(request: Request) -> dict[str, str]:
+            form = await request.form()
+            return {k: str(v) for k, v in form.items()}
+
+        return TestClient(app)
+
+    def _post(self, body: str, signed: dict[str, str]) -> Any:
+        signature = RequestValidator(self.TOKEN).compute_signature(
+            "http://testserver/twiml", signed
+        )
+        return self._http_client().post(
+            "/twiml",
+            content=body,
+            headers={
+                "content-type": "application/x-www-form-urlencoded",
+                "X-Twilio-Signature": signature,
+            },
+        )
+
+    def test_accepts_a_signed_form(self) -> None:
+        response = self._post("From=%2B15555550100", {"From": "+15555550100"})
+        assert response.status_code == 200
+        assert response.json() == {"From": "+15555550100"}
+
+    @pytest.mark.parametrize(
+        "body",
+        [
+            "From=%2B15555550100&From=%2B15555550100",
+            "From=%2B15555550199&From=%2B15555550100",
+            "From=%2B15555550100&From=%2B15555550199",
+            "From=%2B15555550100&From=",
+        ],
+    )
+    def test_refuses_a_repeated_form_parameter(self, body: str) -> None:
+        response = self._post(body, {"From": "+15555550100"})
+        assert response.status_code == 403
+
+    def test_validate_twilio_webhook_rejects_a_form_with_a_repeated_parameter(self) -> None:
+        from starlette.datastructures import FormData
+
+        url = "https://example.com/twiml"
+        request = MagicMock()
+        request.headers = {
+            "X-Twilio-Signature": RequestValidator(self.TOKEN).compute_signature(
+                url, {"From": "+15555550100"}
+            ),
+            "X-Forwarded-Proto": "https",
+            "X-Forwarded-Host": "example.com",
+        }
+        request.url.path = "/twiml"
+        request.url.query = ""
+        signed = FormData([("From", "+15555550100")])
+        repeated = FormData([("From", "+15555550199"), ("From", "+15555550100")])
+
+        assert validate_twilio_webhook(request, self.TOKEN, signed) is True
+        assert validate_twilio_webhook(request, self.TOKEN, repeated) is False
+
+    @pytest.mark.parametrize("query", ["a=1&a=1", "a=2&a=1", "a=&a=1"])
+    def test_refuses_a_websocket_with_a_repeated_query_parameter(self, query: str) -> None:
+        from fastapi import Depends, FastAPI, WebSocket
+        from fastapi.testclient import TestClient
+        from starlette.testclient import WebSocketDenialResponse
+
+        from tac.server.signature_validation import _on_websocket_refused
+
+        app = FastAPI()
+        app.add_exception_handler(_WebSocketRefused, _on_websocket_refused)
+
+        @app.websocket("/ws")
+        async def ws_endpoint(
+            websocket: WebSocket,
+            _: None = Depends(build_websocket_signature_dependency(self.TOKEN)),
+        ) -> None:
+            await websocket.accept()
+            await websocket.close()
+
+        signature = RequestValidator(self.TOKEN).compute_signature("ws://testserver/ws", {"a": "1"})
+        client = TestClient(app)
+        with client.websocket_connect("/ws?a=1", headers={"x-twilio-signature": signature}):
+            pass
+        with pytest.raises(WebSocketDenialResponse) as refused:
+            with client.websocket_connect(
+                f"/ws?{query}", headers={"x-twilio-signature": signature}
+            ):
+                pass
+        assert refused.value.status_code == 403

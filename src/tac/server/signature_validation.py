@@ -10,7 +10,7 @@ Requires: pip install "twilio-agent-connect[server]"
 import logging
 from collections.abc import Awaitable, Callable, Mapping
 from typing import Any
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import parse_qs, parse_qsl, urlsplit
 
 from fastapi import HTTPException, Request, WebSocket
 from fastapi.responses import JSONResponse
@@ -53,7 +53,7 @@ async def _on_websocket_refused(websocket: WebSocket, exc: Exception) -> None:
 def validate_twilio_webhook(
     request: Request,
     auth_token: str,
-    body: str | Mapping[str, str],
+    body: str | Mapping[str, Any],
 ) -> bool:
     """Validate a Twilio webhook signature.
 
@@ -68,6 +68,7 @@ def validate_twilio_webhook(
               where Twilio signs a ``bodySHA256`` query param and the raw body is hashed and
               compared), or pass a mapping for form-encoded bodies (Voice webhooks, where params
               are folded into the signature). Accepts dict, FormData, or any Mapping[str, str].
+              A FormData that repeats a parameter name is rejected.
 
     Returns:
         True if signature is valid, False otherwise.
@@ -82,7 +83,9 @@ def validate_twilio_webhook(
     # it against the bodySHA256 query param Twilio signs. For form-encoded bodies
     # (mapping), params are folded directly into the signature.
     if isinstance(body, Mapping):
-        params: str | dict[str, str] = dict(body)
+        if form_repeats_key(body):
+            return False
+        params: str | dict[str, Any] = dict(body)
     else:
         # A genuine Twilio JSON webhook always carries a bodySHA256 query param; without
         # it RequestValidator can't hash the body, so fail closed rather than skip the
@@ -94,10 +97,28 @@ def validate_twilio_webhook(
     return signature_matches(RequestValidator(auth_token), url, params, signature)
 
 
+def form_repeats_key(form: Mapping[str, Any]) -> bool:
+    """Whether a parsed form names any parameter more than once.
+
+    A repeated name has several values, and the signature check and the code
+    that reads the form can each pick a different one, so such a request is
+    refused rather than validated. Twilio does not repeat parameters in the
+    webhooks TAC receives. Only multi-value mappings (FormData) can repeat.
+    """
+    multi_items = getattr(form, "multi_items", None)
+    return callable(multi_items) and len(multi_items()) != len(form)
+
+
+def query_repeats_key(query: str) -> bool:
+    """Whether a query string names any parameter more than once; see `form_repeats_key`."""
+    names = [name for name, _ in parse_qsl(query, keep_blank_values=True)]
+    return len(names) != len(set(names))
+
+
 def signature_matches(
     validator: RequestValidator,
     url: str,
-    params: str | Mapping[str, str],
+    params: str | Mapping[str, Any],
     signature: str,
 ) -> bool:
     """Whether ``signature`` is valid for ``url`` and ``params``.
@@ -129,8 +150,7 @@ def build_http_signature_dependency(
     async def _validate_http_signature(request: Request) -> None:
         content_type = request.headers.get("content-type", "")
         if "application/x-www-form-urlencoded" in content_type:
-            form_data = await request.form()
-            body: str | Mapping[str, str] = {k: str(v) for k, v in form_data.items()}
+            body: str | Mapping[str, Any] = await request.form()
         else:
             raw = await request.body()
             try:
@@ -171,6 +191,10 @@ def build_websocket_signature_dependency(
                 "WebSocket missing x-twilio-signature header. Available headers: %s",
                 list(websocket.headers.keys()),
             )
+            raise _WebSocketRefused(403, _FORBIDDEN_BODY)
+
+        if query_repeats_key(websocket.url.query):
+            logger.warning("WebSocket connection rejected: repeated query parameter")
             raise _WebSocketRefused(403, _FORBIDDEN_BODY)
 
         url, params = _build_websocket_url_and_params(websocket)

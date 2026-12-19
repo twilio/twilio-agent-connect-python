@@ -48,6 +48,8 @@ try:
         _WebSocketRefused,
         build_http_signature_dependency,
         build_websocket_signature_dependency,
+        form_repeats_key,
+        query_repeats_key,
         signature_matches,
         validate_twilio_webhook,
     )
@@ -589,7 +591,7 @@ class TACFastAPIServer:
             content = _FORBIDDEN_BODY if status_code == 403 else {"error": reason}
             return JSONResponse(content=content, status_code=status_code)
 
-        signed: str | dict[str, str]
+        signed: str | FormData
         body_sids: Sequence[object]
         if isinstance(body, str):
             signed = body
@@ -601,7 +603,7 @@ class TACFastAPIServer:
             ]
             body_sids = [c for c in candidates if isinstance(c, str)][:1]
         else:
-            signed = {k: v for k, v in body.items() if isinstance(v, str)}
+            signed = body
             body_sids = body.getlist("AccountSid")
 
         query_sids = request.query_params.getlist("accountSid")
@@ -614,6 +616,8 @@ class TACFastAPIServer:
         account_sid = query_sid if query_sid is not None else body_sid
         if account_sid is None or not _ACCOUNT_SID_PATTERN.fullmatch(account_sid):
             return reject(400, "Missing or invalid Account SID")
+        if not isinstance(body, str) and form_repeats_key(body):
+            return reject(403, "Repeated form parameter")
 
         checked: dict[str, bool] = {}
 
@@ -666,6 +670,11 @@ class TACFastAPIServer:
             outcome = 403
         elif account_sid is None or not _ACCOUNT_SID_PATTERN.fullmatch(account_sid):
             logger.warning("WebSocket connection rejected: missing or invalid accountSid")
+            outcome = 403
+        elif query_repeats_key(websocket.url.query):
+            logger.warning(
+                "WebSocket connection rejected: repeated query parameter", account_sid=account_sid
+            )
             outcome = 403
         elif not signature:
             logger.warning(
