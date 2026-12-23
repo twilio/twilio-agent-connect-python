@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING, Any
 from tac._deprecation import resolve_deprecated_alias
 from tac.channels.base import BaseChannel
 from tac.channels.chat import ChatChannel, ChatChannelConfig
+from tac.channels.errors import UnconfiguredAgentAddressError
 from tac.channels.messaging import MessagingChannel, MessagingChannelConfig
 from tac.channels.rcs import RCSChannel, RCSChannelConfig
 from tac.channels.sms import SMSChannel, SMSChannelConfig
@@ -20,6 +21,7 @@ __all__ = [
     "RCSChannelConfig",
     "SMSChannel",
     "SMSChannelConfig",
+    "UnconfiguredAgentAddressError",
     "MessagingChannel",
     "MessagingChannelConfig",
     "VoiceChannel",
