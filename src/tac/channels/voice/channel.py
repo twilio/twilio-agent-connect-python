@@ -6,12 +6,11 @@ from collections.abc import AsyncGenerator, Awaitable, Callable
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
-from twilio.twiml.voice_response import VoiceResponse
-
 if TYPE_CHECKING:
     from twilio.rest import Client
 
 from tac.channels.base import BaseChannel
+from tac.channels.errors import UnconfiguredAgentAddressError
 from tac.channels.websocket_protocol import WebSocketProtocol
 from tac.core.analytics import analytics_enabled, track_event
 from tac.core.tac import TAC
@@ -29,11 +28,11 @@ from tac.models.voice import (
     TwiMLRequest,
     VoiceTwiMLOptions,
 )
-from tac.utils.redaction import mask_phone
+from tac.utils.redaction import mask_address
 from tac.utils.timestamps import elapsed_ms, parse_iso8601
 
 from .conversation_relay import ConversationRelayProviderConfig
-from .provider import VoiceProviderConfig, is_unconfigured_dialed_number
+from .provider import VoiceProviderConfig, reject_if_unconfigured_call
 
 InboundCallTwiMLHandler = Callable[[TwiMLRequest], Awaitable[VoiceTwiMLOptions]]
 CallStatusHandler = Callable[[CallStatusEvent], Awaitable[None]]
@@ -313,25 +312,40 @@ class VoiceChannel(BaseChannel):
         is answered with `<Reject/>` and reported through `TAC.on_error` with
         `dropped_inbound`, as messaging does for an unconfigured recipient.
         SIP (`sip:`) and Twilio Client (`client:`) calls are not checked.
+
+        Without ``twiml_request`` the allowlist check, ``on_inbound_call_twiml`` and
+        conversation pre-creation are skipped, and a warning is logged. Pass it on
+        every call: it becomes required in 3.0.
         """
-        if twiml_request is not None:
-            dialed = twiml_request.to_number
-            if is_unconfigured_dialed_number(dialed, self.tac.config.phone_numbers):
-                return await self._reject_unconfigured_call(twiml_request.call_sid, dialed)
+        if twiml_request is None:
+            self.logger.warning(
+                "handle_incoming_call called without twiml_request; inbound number allowlist "
+                "check skipped (required in 3.0)"
+            )
+        else:
+            rejection = reject_if_unconfigured_call(twiml_request, self.tac.config.phone_numbers)
+            if rejection is not None:
+                await self._report_rejected_call(twiml_request)
+                return rejection
         return await self._provider.handle_incoming_call(
             twiml_request, host_twiml_options=host_twiml_options
         )
 
-    async def _reject_unconfigured_call(self, call_sid: str | None, dialed: str | None) -> str:
-        reason = "Rejected inbound call to a number not in the configured phone_numbers"
-        self.logger.error(reason, call_sid=call_sid, dialed=mask_phone(dialed))
-        await self.tac.trigger_error(
-            RuntimeError(reason),
-            {"call_sid": call_sid, "channel": CO_VOICE_CHANNEL, "dropped_inbound": True},
+    async def _report_rejected_call(self, twiml_request: TwiMLRequest) -> None:
+        error = UnconfiguredAgentAddressError(
+            "Inbound call to a number not in the configured phone_numbers; rejected"
         )
-        response = VoiceResponse()
-        response.reject()
-        return str(response)
+        dialed = mask_address(twiml_request.to_number or "")
+        self.logger.error(str(error), call_sid=twiml_request.call_sid, dialed=dialed)
+        await self.tac.trigger_error(
+            error,
+            {
+                "call_sid": twiml_request.call_sid,
+                "channel": CO_VOICE_CHANNEL,
+                "dropped_inbound": True,
+                "dialed": dialed,
+            },
+        )
 
     async def handle_twilio_provider_callback(
         self,

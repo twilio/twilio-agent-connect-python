@@ -8,6 +8,7 @@ of from here.
 from typing import TYPE_CHECKING, Any
 
 from tac._deprecation import resolve_deprecated_alias
+from tac.channels.errors import UnconfiguredAgentAddressError
 from tac.channels.voice.channel import (
     AmdHandler,
     CallEndedHandler,
@@ -22,7 +23,11 @@ from tac.channels.voice.conversation_relay import (
     ConversationRelayProviderConfig,
     generate_twiml,
 )
-from tac.channels.voice.provider import VoiceProvider, VoiceProviderConfig
+from tac.channels.voice.provider import (
+    VoiceProvider,
+    VoiceProviderConfig,
+    reject_if_unconfigured_call,
+)
 from tac.models.outbound import CallOptions
 from tac.models.voice import (
     AmdEvent,
@@ -53,12 +58,14 @@ __all__ = [
     "RecordingEvent",
     "RecordingHandler",
     "TwiMLRequest",
+    "UnconfiguredAgentAddressError",
     "VoiceChannel",
     "VoiceProvider",
     "VoiceProviderConfig",
     "VoiceTwiMLOptions",
     "VoiceTwiMLOptionsConversationRelay",
     "generate_twiml",
+    "reject_if_unconfigured_call",
 ]
 
 if TYPE_CHECKING:  # static type only, see tac._deprecation

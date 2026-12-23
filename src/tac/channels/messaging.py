@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 
 from tac import TAC
 from tac.channels.base import AGENT_TYPES, BaseChannel
+from tac.channels.errors import UnconfiguredAgentAddressError
 from tac.context.conversation import ConversationClient
 from tac.core.analytics import analytics_enabled, track_event
 from tac.core.logging import get_logger
@@ -546,7 +547,9 @@ class MessagingChannel(BaseChannel):
                         recipients=masked_recipients,
                     )
                     await self.tac.trigger_error(
-                        RuntimeError("Inbound message to an unconfigured agent address; dropped"),
+                        UnconfiguredAgentAddressError(
+                            "Inbound message to an unconfigured agent address; dropped"
+                        ),
                         {
                             "conversation_id": conv_id,
                             "channel": channel,

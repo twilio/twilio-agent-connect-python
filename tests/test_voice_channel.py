@@ -9,7 +9,12 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from tac import TAC
-from tac.channels.voice import VoiceChannel, generate_twiml
+from tac.channels.voice import (
+    UnconfiguredAgentAddressError,
+    VoiceChannel,
+    generate_twiml,
+    reject_if_unconfigured_call,
+)
 from tac.channels.voice.conversation_relay.provider import ConversationRelayProvider
 from tac.models.conversation import ConversationResponse, ParticipantAddress, ParticipantResponse
 from tac.models.handoff import PendingHandoffData
@@ -23,6 +28,7 @@ from tac.models.voice import (
     TwiMLRequest,
     VoiceTwiMLOptionsConversationRelay,
 )
+from tac.utils.redaction import mask_address
 from tests.voice_invariants import assert_no_residual_state
 
 
@@ -839,8 +845,18 @@ class TestVoiceChannel:
         customizer.assert_not_called()
         on_error.assert_called_once()
         error, context = on_error.call_args.args
+        assert isinstance(error, UnconfiguredAgentAddressError)
         assert isinstance(error, RuntimeError)
-        assert context == {"call_sid": "CA_UNCONF", "channel": "VOICE", "dropped_inbound": True}
+        assert (
+            str(error) == "Inbound call to a number not in the configured phone_numbers; rejected"
+        )
+        assert context == {
+            "call_sid": "CA_UNCONF",
+            "channel": "VOICE",
+            "dropped_inbound": True,
+            "dialed": mask_address("+15555555551"),
+        }
+        assert "5555555551" not in context["dialed"]
 
     @pytest.mark.asyncio
     async def test_handle_incoming_call_accepts_non_default_configured_number(self) -> None:
@@ -882,6 +898,41 @@ class TestVoiceChannel:
         assert "<ConversationRelay" in twiml
         assert "<Reject" not in twiml
         on_error.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_handle_incoming_call_without_twiml_request_warns_allowlist_skipped(
+        self, tac_log: pytest.LogCaptureFixture
+    ) -> None:
+        tac = TAC(get_test_config())
+        channel = VoiceChannel(tac)
+
+        with tac_log.at_level(logging.WARNING, logger="tac"):
+            twiml = await channel.handle_incoming_call()
+
+        assert "<ConversationRelay" in twiml
+        warnings = [r for r in tac_log.records if r.levelno == logging.WARNING]
+        assert any("allowlist check skipped" in r.getMessage() for r in warnings)
+        assert any("required in 3.0" in r.getMessage() for r in warnings)
+
+    @pytest.mark.asyncio
+    async def test_handle_incoming_call_with_twiml_request_does_not_warn(
+        self, tac_log: pytest.LogCaptureFixture
+    ) -> None:
+        tac = TAC(get_test_config())
+        channel = VoiceChannel(tac)
+        request = TwiMLRequest(From="+15559876543", To="+15551234567", CallSid="CA_OK")
+        client = tac.conversation_orchestrator_client
+        assert client is not None
+
+        with (
+            tac_log.at_level(logging.WARNING, logger="tac"),
+            patch.object(
+                client, "create_or_reuse_conversation", AsyncMock(return_value=("conv", False))
+            ),
+        ):
+            await channel.handle_incoming_call(request)
+
+        assert not any("twiml_request" in r.getMessage() for r in tac_log.records)
 
     @pytest.mark.asyncio
     async def test_handle_incoming_call_routes_to_pre_created_conversation(self) -> None:
@@ -3745,3 +3796,39 @@ def test_voice_agent_address_from_dialed_number():
 
     assert ConversationRelayProvider._agent_address(inbound) == "+14440000000"
     assert ConversationRelayProvider._agent_address(outbound) == "+14440000000"
+
+
+class TestRejectIfUnconfiguredCall:
+    """The standalone helper, usable without a TAC or VoiceChannel."""
+
+    def test_rejects_a_number_outside_the_allowlist(self) -> None:
+        request = TwiMLRequest(From="+15559876543", To="+15555555551", CallSid="CA1")
+
+        twiml = reject_if_unconfigured_call(request, ["+15551234567"])
+
+        assert twiml is not None
+        assert "<Reject />" in twiml
+        assert "<Connect" not in twiml
+
+    def test_allows_a_configured_number(self) -> None:
+        request = TwiMLRequest(From="+15559876543", To="+15551234567", CallSid="CA1")
+
+        assert reject_if_unconfigured_call(request, ["+15555555550", "+15551234567"]) is None
+
+    @pytest.mark.parametrize("dialed", ["sip:agent@example.sip.twilio.com", "client:agent", None])
+    def test_does_not_check_sip_client_or_missing_to(self, dialed: str | None) -> None:
+        request = TwiMLRequest(From="+15559876543", To=dialed, CallSid="CA1")
+
+        assert reject_if_unconfigured_call(request, ["+15551234567"]) is None
+
+    def test_old_import_path_still_works(self) -> None:
+        from tac.channels.voice.provider import is_unconfigured_dialed_number
+
+        assert is_unconfigured_dialed_number("+15555555551", ["+15551234567"]) is True
+        assert is_unconfigured_dialed_number("+15551234567", ["+15551234567"]) is False
+        assert is_unconfigured_dialed_number("sip:a@b", []) is False
+        assert is_unconfigured_dialed_number(None, []) is False
+
+    def test_error_is_a_runtime_error(self) -> None:
+        assert issubclass(UnconfiguredAgentAddressError, RuntimeError)
+        assert UnconfiguredAgentAddressError.__name__ == "UnconfiguredAgentAddressError"

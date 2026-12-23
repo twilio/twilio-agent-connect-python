@@ -8,6 +8,7 @@ from collections.abc import AsyncGenerator, Callable
 from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel, Field
+from twilio.twiml.voice_response import VoiceResponse
 
 from tac.channels.websocket_protocol import WebSocketProtocol
 from tac.core.config import CallEventKind, TACConfig
@@ -29,6 +30,21 @@ def is_unconfigured_dialed_number(dialed: str | None, phone_numbers: list[str]) 
     if not dialed or dialed.lower().startswith(_NON_PHONE_ADDRESS_PREFIXES):
         return False
     return dialed not in phone_numbers
+
+
+def reject_if_unconfigured_call(request: TwiMLRequest, phone_numbers: list[str]) -> str | None:
+    """Return ``<Reject/>`` TwiML for a call to a phone number outside ``phone_numbers``.
+
+    Returns ``None`` when the call is allowed. SIP (``sip:``) and Twilio Client
+    (``client:``) calls are never rejected. For hosts that build their own TwiML
+    without a ``VoiceChannel``; reporting the rejection (``TAC.on_error``) is the
+    caller's job.
+    """
+    if not is_unconfigured_dialed_number(request.to_number, phone_numbers):
+        return None
+    response = VoiceResponse()
+    response.reject()
+    return str(response)
 
 
 class VoiceProvider:
