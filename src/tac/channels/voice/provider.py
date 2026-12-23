@@ -32,7 +32,7 @@ def is_unconfigured_dialed_number(dialed: str | None, phone_numbers: list[str]) 
     return dialed not in phone_numbers
 
 
-def reject_unconfigured_inbound_call(request: TwiMLRequest, phone_numbers: list[str]) -> str | None:
+def reject_if_unconfigured_call(request: TwiMLRequest, phone_numbers: list[str]) -> str | None:
     """Return ``<Reject/>`` TwiML for a call to a phone number outside ``phone_numbers``.
 
     Returns ``None`` when the call is allowed. SIP (``sip:``) and Twilio Client

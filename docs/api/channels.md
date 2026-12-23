@@ -6,4 +6,4 @@
 
 ## Rejecting calls to unconfigured numbers
 
-::: tac.channels.voice.reject_unconfigured_inbound_call
+::: tac.channels.voice.reject_if_unconfigured_call

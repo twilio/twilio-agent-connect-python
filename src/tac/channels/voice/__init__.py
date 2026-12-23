@@ -26,7 +26,7 @@ from tac.channels.voice.conversation_relay import (
 from tac.channels.voice.provider import (
     VoiceProvider,
     VoiceProviderConfig,
-    reject_unconfigured_inbound_call,
+    reject_if_unconfigured_call,
 )
 from tac.models.outbound import CallOptions
 from tac.models.voice import (
@@ -65,7 +65,7 @@ __all__ = [
     "VoiceTwiMLOptions",
     "VoiceTwiMLOptionsConversationRelay",
     "generate_twiml",
-    "reject_unconfigured_inbound_call",
+    "reject_if_unconfigured_call",
 ]
 
 if TYPE_CHECKING:  # static type only, see tac._deprecation
