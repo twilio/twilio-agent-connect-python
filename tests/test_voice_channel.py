@@ -13,7 +13,7 @@ from tac.channels.voice import (
     UnconfiguredAgentAddressError,
     VoiceChannel,
     generate_twiml,
-    reject_if_unconfigured_call,
+    reject_unconfigured_inbound_call,
 )
 from tac.channels.voice.conversation_relay.provider import ConversationRelayProvider
 from tac.models.conversation import ConversationResponse, ParticipantAddress, ParticipantResponse
@@ -911,7 +911,7 @@ class TestVoiceChannel:
 
         assert "<ConversationRelay" in twiml
         warnings = [r for r in tac_log.records if r.levelno == logging.WARNING]
-        assert any("skipped the phone_numbers allowlist check" in r.getMessage() for r in warnings)
+        assert any("allowlist check skipped" in r.getMessage() for r in warnings)
         assert any("required in 3.0" in r.getMessage() for r in warnings)
 
     @pytest.mark.asyncio
@@ -3804,7 +3804,7 @@ class TestRejectIfUnconfiguredCall:
     def test_rejects_a_number_outside_the_allowlist(self) -> None:
         request = TwiMLRequest(From="+15559876543", To="+15555555551", CallSid="CA1")
 
-        twiml = reject_if_unconfigured_call(request, ["+15551234567"])
+        twiml = reject_unconfigured_inbound_call(request, ["+15551234567"])
 
         assert twiml is not None
         assert "<Reject />" in twiml
@@ -3813,13 +3813,13 @@ class TestRejectIfUnconfiguredCall:
     def test_allows_a_configured_number(self) -> None:
         request = TwiMLRequest(From="+15559876543", To="+15551234567", CallSid="CA1")
 
-        assert reject_if_unconfigured_call(request, ["+15555555550", "+15551234567"]) is None
+        assert reject_unconfigured_inbound_call(request, ["+15555555550", "+15551234567"]) is None
 
     @pytest.mark.parametrize("dialed", ["sip:agent@example.sip.twilio.com", "client:agent", None])
     def test_does_not_check_sip_client_or_missing_to(self, dialed: str | None) -> None:
         request = TwiMLRequest(From="+15559876543", To=dialed, CallSid="CA1")
 
-        assert reject_if_unconfigured_call(request, ["+15551234567"]) is None
+        assert reject_unconfigured_inbound_call(request, ["+15551234567"]) is None
 
     def test_old_import_path_still_works(self) -> None:
         from tac.channels.voice.provider import is_unconfigured_dialed_number

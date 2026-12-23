@@ -32,7 +32,7 @@ from tac.utils.redaction import mask_address
 from tac.utils.timestamps import elapsed_ms, parse_iso8601
 
 from .conversation_relay import ConversationRelayProviderConfig
-from .provider import VoiceProviderConfig, reject_if_unconfigured_call
+from .provider import VoiceProviderConfig, reject_unconfigured_inbound_call
 
 InboundCallTwiMLHandler = Callable[[TwiMLRequest], Awaitable[VoiceTwiMLOptions]]
 CallStatusHandler = Callable[[CallStatusEvent], Awaitable[None]]
@@ -319,12 +319,13 @@ class VoiceChannel(BaseChannel):
         """
         if twiml_request is None:
             self.logger.warning(
-                "handle_incoming_call called without twiml_request; skipped the phone_numbers "
-                "allowlist check, on_inbound_call_twiml and conversation pre-creation. "
-                "twiml_request will be required in 3.0"
+                "handle_incoming_call called without twiml_request; inbound number allowlist "
+                "check skipped (required in 3.0)"
             )
         else:
-            rejection = reject_if_unconfigured_call(twiml_request, self.tac.config.phone_numbers)
+            rejection = reject_unconfigured_inbound_call(
+                twiml_request, self.tac.config.phone_numbers
+            )
             if rejection is not None:
                 await self._report_rejected_call(twiml_request)
                 return rejection
